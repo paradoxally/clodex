@@ -341,8 +341,14 @@ relocates the Bun section and strands its old copy; that is independent of the r
   through the probe and not through the real command. A `compact-prompt-markers` failure is not a
   broken patch site. On a complete extraction it means Claude Code changed the prompt wording and
   the text-only guard stopped matching; first confirm the bundle reader still exposes both builders,
-  then update `src/claude-code-compact-prompt.ts` from their extracted wording. Presence catches
-  removal or in-place rewording of today's strings, not a new builder that leaves both old strings.
+  then read the text they *render*. Claude Code 2.1.323 hoisted the header's opening into a constant
+  (`Hxn="CRITICAL: Respond with TEXT ONLY"`, interpolated as `${Hxn}. Do NOT call any tools.`): the
+  sent prompt was unchanged and the guard still fired, but the sentence was no longer one literal.
+  The check now follows exactly that spelling — a string constant declared first in a
+  `var`/`let`/`const` statement, holding a prefix of the marker and interpolated in front of the
+  rest, both in the same bundle module (minified names repeat across modules). Only a real rewording
+  calls for updating `src/claude-code-compact-prompt.ts` from the extracted wording. Presence catches removal or
+  in-place rewording of today's strings, not a new builder that leaves both old strings.
 
   `tests/probe-patch-sites.test.ts` pins the probe's synthetic config and its expected-site list
   against the real transform set — so a new or renamed `PATCH` site reddens `pnpm test` rather than
@@ -670,11 +676,19 @@ relocates the Bun section and strands its old copy; that is independent of the r
   provider??null] array]`, with an entry's `moreAliases` array appended to its tuple as a ninth
   element only when the entry has one — so a config with one alias per model keeps its earlier
   hash, while giving a model a second alias changes the hash and marks the patch stale. The
-  versioned local-module content identity is appended only while local patches are enabled;
-  disabled users retain the exact historical hash shape. The manifest at
-  `~/.clodex/patch-state.json` (binary path, claude version, config hash, patched size/sha256,
-  backup path, pristine sha256 — the last absent in pre-content-addressed manifests) drives
-  `evaluatePatchState` → `unpatched | current | stale-config | stale-binary`.
+  versioned local-module content identity is appended only while local patches are enabled,
+  together with `BUILT_IN_PATCH_PROOFS_VERSION` (`built-in-patch-proofs.ts`) — the proofs decide
+  whether local patches publish, so a proof fix must re-patch installs with local patches enabled;
+  disabled users retain the exact historical hash shape. Bump that version when a proof changes on
+  its own; a `PATCH_TRANSFORMS_VERSION` bump already re-patches everyone. A digest pin on the
+  proofs file forces the decision. **When a transform starts writing a new shape, its proof must
+  accept it too:** PATCH 1's proof knew only the inline enum array after 2.1.314 hoisted it into a
+  constant and PATCH 1 began writing a spread over that constant, so on every build from 2.1.314
+  on that clodex could patch, capture threw and every enabled local patch was dropped while the
+  built-ins still published. The manifest at `~/.clodex/patch-state.json` (binary path, claude
+  version, config hash, patched size/sha256, backup path, pristine sha256 — the last absent in
+  pre-content-addressed manifests) drives `evaluatePatchState` →
+  `unpatched | current | stale-config | stale-binary`.
 - **PATCH 10 isolates proxy-mode bridge settings from standard child commands.**
   `computeWrapperEnv()` and `buildHttpProxyChildEnv()` write `CLAUDE_CODE_CLODEX_NETWORK_ENV`, a
   versioned compare-before-revert contract holding the external and injected values for the proxy

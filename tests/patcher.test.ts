@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { readBunModuleTable, tweakccRecognizesModuleName } from '../src/bun-module-table.js';
 import { BUNDLE_MODULE_SEPARATOR } from '../src/bun-bundle.js';
 import {
@@ -47,6 +47,7 @@ import {
   type PatchScriptModelConfig,
 } from '../src/patch-transforms.js';
 import {
+  BUILT_IN_PATCH_PROOFS_VERSION,
   builtInPatchProofsChanged,
   captureBuiltInPatchProofs,
 } from '../src/built-in-patch-proofs.js';
@@ -727,6 +728,49 @@ describe('computePatchConfigHash', () => {
       computePatchConfigHash(config, PATCH_TRANSFORMS_VERSION, 'v1:second'),
     );
   });
+
+  // A proof fix changes what an install with local patches publishes, so those installs must read
+  // as stale after the upgrade or they keep the binary the old proof produced. Spelled out here
+  // rather than computed through the function, so a refactor cannot move both sides at once.
+  it('marks local-patch installs stale when the proof set changes, and no others', () => {
+    const config = { 'clodex:p:m1': { alias: 'x', context: 1000 } };
+    const canonical = [['clodex:p:m1', 'x', 1000, null, null, null, null, null]];
+    const sha = (payload: unknown) => createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+
+    expect(computePatchConfigHash(config)).toBe(sha([PATCH_TRANSFORMS_VERSION, canonical]));
+    // The shape every earlier clodex wrote for an install with local patches enabled.
+    expect(computePatchConfigHash(config, PATCH_TRANSFORMS_VERSION, 'v1:first')).not.toBe(
+      sha([PATCH_TRANSFORMS_VERSION, canonical, ['local-patches', 'v1:first']]),
+    );
+    expect(computePatchConfigHash(config, PATCH_TRANSFORMS_VERSION, 'v1:first')).toBe(
+      sha([PATCH_TRANSFORMS_VERSION, canonical, ['local-patches', 'v1:first', BUILT_IN_PATCH_PROOFS_VERSION]]),
+    );
+
+    // And every later bump does the same, without touching an install that has no local patches.
+    const next = BUILT_IN_PATCH_PROOFS_VERSION + 1;
+    expect(computePatchConfigHash(config, PATCH_TRANSFORMS_VERSION, 'v1:first', next)).not.toBe(
+      computePatchConfigHash(config, PATCH_TRANSFORMS_VERSION, 'v1:first'),
+    );
+    expect(computePatchConfigHash(config, PATCH_TRANSFORMS_VERSION, undefined, next)).toBe(
+      computePatchConfigHash(config),
+    );
+  });
+});
+
+describe('BUILT_IN_PATCH_PROOFS_VERSION', () => {
+  // The same tripwire as PATCH_TRANSFORMS_VERSION's, for the file that decides whether local
+  // patches publish. WHEN THIS FAILS: a proof changed. If it changed on its own and alters what a
+  // local-patch install gets, bump BUILT_IN_PATCH_PROOFS_VERSION; if PATCH_TRANSFORMS_VERSION was
+  // bumped in the same change, or the edit is comment-only, leave it. Re-pin the digest either way.
+  it('is re-pinned deliberately whenever built-in-patch-proofs.ts changes', () => {
+    const source = readFileSync(new URL('../src/built-in-patch-proofs.ts', import.meta.url), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const digest = createHash('sha256').update(source).digest('hex');
+    expect({ version: BUILT_IN_PATCH_PROOFS_VERSION, digest }).toEqual({
+      version: 1,
+      digest: 'e71a3bcf3b44222f79fc4d6827b5c92b81886fcb69f14d715126081448286785',
+    });
+  });
 });
 
 describe('PATCH_TRANSFORMS_VERSION', () => {
@@ -760,8 +804,8 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
       .join('\n');
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
-      version: 22,
-      digest: 'a2f7ec56cdf6f772975788d168a02464dec25ca537dcc83d23fd2ad3d49b0021',
+      version: 23,
+      digest: '224fe4fb037ff0aaa11067994b3e0d62127b3a5967823e13fe962edf2e22900e',
     });
   });
 });
@@ -4309,6 +4353,481 @@ describe('patch script identity naming', () => {
       const resolve = resolverFrom(updated.content);
       expect(resolve('clodex:openai:mystery')).toBe(131_072);
       expect(resolve('sol')).toBe(272_000);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // PATCH 7 against the resolver split Claude Code 2.1.325 ships.
+  //
+  // 2.1.325 moved the env override into the inner resolver and left the function
+  // every consumer calls as a three-parameter wrapper whose defaulted options
+  // object feeds the long-context-credits clamp. The two-parameter anchor matched
+  // nothing and `clodex patch` refused all eight published builds.
+  // ---------------------------------------------------------------------------
+  describe('PATCH 7 against a resolver split into a wrapper and an inner function', () => {
+    // Verbatim from the 2.1.325 darwin-arm64 bundle. The inner function is cut
+    // down to its env-override head and a native-window fall-through; the other
+    // seven builds differ only in minified names.
+    const WRAPPER = 'function Bg(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){'
+      + 'let s=T1(e,n,r.context1mBeta);return qYs(s,r.longContextCredits)?cD:s}';
+    const INNER = 'function T1(e,n,r){let s=IC();if(s!==void 0)return s;return xC(e,r)}';
+    // The model-facts adapter that applies the same clamp to a stored window, with the
+    // selector it reads through and the one consumer between them. Verbatim from the
+    // same bundle, where the three are adjacent.
+    const ADAPTER = 'function pTn(e){return oat(e.model)?e.modelContextWindowWithoutContext1m:e.modelContextWindow}'
+      + 'function Cj(e){return SFt(e)?cD:pTn(e)}function SFt(e){return qYs(pTn(e))}';
+    const source = CLAUDE_FIXTURE.replace(CONTEXT_RESOLVER, `${WRAPPER}\n${INNER}\n${ADAPTER}`);
+    // Every test below reuses `source`; without this, a fixture edit that stopped the
+    // substitution from landing would leave them testing the old resolver shape.
+    beforeAll(() => {
+      expect(source, 'the fixture must carry the 2.1.325 resolver').toContain(WRAPPER);
+      expect(source).not.toContain(CONTEXT_RESOLVER);
+    });
+
+    /** The patched wrapper, pulled back out of the bundle and RUN against stubbed callees. */
+    function wrapperFrom(patched: string, inner: (...a: unknown[]) => number) {
+      const declaration = patched
+        .split('\n')
+        .find(line => line.startsWith('function Bg(') && line.includes('/*ccpatch:ctx*/'));
+      expect(declaration).toBeDefined();
+      const make = new Function('oat', 'XDe', 'T1', 'qYs', 'cD', `${declaration}; return Bg;`) as (
+        oat: () => boolean,
+        XDe: () => boolean,
+        T1: (...a: unknown[]) => number,
+        qYs: (window: number, blocked: boolean) => boolean,
+        cD: number,
+      ) => (model: unknown, betas?: unknown, opts?: unknown) => unknown;
+      // Credits blocked, and 2.1.325's clamp: anything over 200k comes back as 200k.
+      return make(() => false, () => true, inner, (w, blocked) => blocked && w > 200_000, 200_000);
+    }
+
+    it('applies at the wrapper, ahead of the env override and the credits clamp', () => {
+      const patched = applyClodexPatches(source, config);
+
+      expect(patched.results).toContainEqual({ status: 'OK', name: 'PATCH 7: per-model context window' });
+      expect(patched.content).toContain(
+        'function Bg(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){/*ccpatch:ctx*/',
+      );
+      expect(patched.content).toContain(INNER);
+      const calls: unknown[][] = [];
+      const resolve = wrapperFrom(patched.content, (...a) => { calls.push(a); return 400_000; });
+      // A baked window wins even though the clamp would have cut it to 200k.
+      expect(resolve('sol', [])).toBe(272_000);
+      expect(resolve('  SOL  ', [])).toBe(272_000);
+      expect(resolve('clodex:openai:mystery', [])).toBe(128_000);
+      expect(calls).toHaveLength(0);
+      // An unbaked model is Claude Code's business, clamp included.
+      expect(resolve('claude-sonnet-4-6', [])).toBe(200_000);
+      expect(resolve('claude-sonnet-4-6', [], { context1mBeta: false, longContextCredits: false })).toBe(400_000);
+      expect(calls).toEqual([
+        ['claude-sonnet-4-6', [], false],
+        ['claude-sonnet-4-6', [], false],
+      ]);
+    });
+
+    it('reads the model from whatever this build named the first parameter', () => {
+      const renamed = source.replace(
+        WRAPPER,
+        'function Hg(a,i,o={context1mBeta:Vit(a),longContextCredits:VDe()}){'
+          + 'let u=N1(a,i,o.context1mBeta);return h7s(u,o.longContextCredits)?lD:u}',
+      ).replace('function SFt(e){return qYs(pTn(e))}', 'function uUt(a){return h7s(pTn(a))}');
+      const once = applyClodexPatches(renamed, config).content;
+      expect(once).toContain('{/*ccpatch:ctx*/var _ccw=');
+      expect(once).toContain('[String(a||"").trim().toLowerCase()]');
+      expect(once).toContain('function uUt(a){/*ccpatch:ctx-credits*/');
+      expect(once).toContain('[String(a.model||"").trim().toLowerCase()]');
+
+      const updated = applyClodexPatches(once, {
+        ...config,
+        'clodex:openai:mystery': { context: 131_072, display: 'Mystery (OpenAI)' },
+      });
+      expect(updated.results).toContainEqual({
+        status: 'OK',
+        name: 'PATCH 7: per-model context window (refresh)',
+      });
+      expect(updated.content.match(/\/\*ccpatch:ctx\*\//g)).toHaveLength(1);
+      expect(updated.content).toContain('[String(a||"").trim().toLowerCase()]');
+      expect(updated.content).toContain('"clodex:openai:mystery":131072');
+      expect(updated.content).toContain('function uUt(a){/*ccpatch:ctx-credits*/');
+      expect(updated.content).toContain('[String(a.model||"").trim().toLowerCase()]');
+      expect(updated.content).not.toContain('String(e.model');
+    });
+
+    // What pins the wrapper is that all three parameters reach the inner call
+    // unchanged, the clamp reads the bound result and the options object, the
+    // unclamped branch returns the bound result, and the two option keys are the
+    // ones Claude Code spells. Each decoy breaks exactly one of those links; beside
+    // the real wrapper it must neither be patched nor make the site ambiguous.
+    it.each([
+      {
+        link: 'the model reaches the inner call',
+        decoy: 'function Dcy(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){'
+          + 'let s=T1(n,n,r.context1mBeta);return qYs(s,r.longContextCredits)?cD:s}',
+      },
+      {
+        link: 'the betas reach the inner call',
+        decoy: 'function Dcy(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){'
+          + 'let s=T1(e,e,r.context1mBeta);return qYs(s,r.longContextCredits)?cD:s}',
+      },
+      {
+        link: 'the options object feeds the inner call',
+        decoy: 'function Dcy(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){'
+          + 'let s=T1(e,n,q.context1mBeta);return qYs(s,r.longContextCredits)?cD:s}',
+      },
+      {
+        link: 'the clamp reads the bound result',
+        decoy: 'function Dcy(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){'
+          + 'let s=T1(e,n,r.context1mBeta);return qYs(t,r.longContextCredits)?cD:s}',
+      },
+      {
+        link: 'the clamp reads the options object',
+        decoy: 'function Dcy(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){'
+          + 'let s=T1(e,n,r.context1mBeta);return qYs(s,q.longContextCredits)?cD:s}',
+      },
+      {
+        link: 'the unclamped branch returns the bound result',
+        decoy: 'function Dcy(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){'
+          + 'let s=T1(e,n,r.context1mBeta);return qYs(s,r.longContextCredits)?cD:t}',
+      },
+      {
+        link: 'the default names context1mBeta',
+        decoy: 'function Dcy(e,n,r={context2mBeta:oat(e),longContextCredits:XDe()}){'
+          + 'let s=T1(e,n,r.context1mBeta);return qYs(s,r.longContextCredits)?cD:s}',
+      },
+      {
+        link: 'the default names longContextCredits',
+        decoy: 'function Dcy(e,n,r={context1mBeta:oat(e),shortContextCredits:XDe()}){'
+          + 'let s=T1(e,n,r.context1mBeta);return qYs(s,r.longContextCredits)?cD:s}',
+      },
+      {
+        link: 'the inner call reads context1mBeta',
+        decoy: 'function Dcy(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){'
+          + 'let s=T1(e,n,r.context2mBeta);return qYs(s,r.longContextCredits)?cD:s}',
+      },
+      {
+        link: 'the clamp reads longContextCredits',
+        decoy: 'function Dcy(e,n,r={context1mBeta:oat(e),longContextCredits:XDe()}){'
+          + 'let s=T1(e,n,r.context1mBeta);return qYs(s,r.shortContextCredits)?cD:s}',
+      },
+    ])('does not bind a lookalike in which $link fails', ({ decoy }) => {
+      const patched = applyClodexPatches(`${source}\n${decoy}`, config);
+
+      expect(patched.results).toContainEqual({ status: 'OK', name: 'PATCH 7: per-model context window' });
+      expect(patched.content).toContain(decoy);
+      expect(patched.content.match(/\/\*ccpatch:ctx\*\//g)).toHaveLength(1);
+    });
+
+    /** The patched adapter and its consumer, RUN with the 2.1.325 clamp and selector. */
+    function adapterFrom(patched: string) {
+      const line = patched.split('\n').find(l => l.includes('function SFt(e){/*ccpatch:ctx-credits*/'));
+      expect(line).toBeDefined();
+      const make = new Function('oat', 'qYs', 'cD', `${line}; return { Cj, SFt };`) as (
+        oat: (model: unknown) => boolean,
+        qYs: (window: number) => boolean,
+        cD: number,
+      ) => { Cj: (facts: unknown) => number; SFt: (facts: unknown) => boolean };
+      // Credits blocked: the clamp fires for anything over 200k.
+      return make(() => false, w => w > 200_000, 200_000);
+    }
+
+    const facts = (model: string, window: number) => ({
+      model,
+      modelContextWindow: window,
+      modelContextWindowWithoutContext1m: window,
+    });
+
+    it('exempts a table model from the clamp applied to its stored window', () => {
+      const patched = applyClodexPatches(source, config);
+
+      expect(patched.content).toContain('function SFt(e){/*ccpatch:ctx-credits*/');
+      expect(patched.content.match(/\/\*ccpatch:ctx-credits\*\//g)).toHaveLength(1);
+      const { Cj, SFt } = adapterFrom(patched.content);
+      expect(SFt(facts('sol', 272_000))).toBe(false);
+      expect(Cj(facts('sol', 272_000))).toBe(272_000);
+      expect(Cj(facts('  SOL  ', 272_000))).toBe(272_000);
+      expect(Cj(facts('clodex:openai:mystery', 1_000_000))).toBe(1_000_000);
+      // Anything else is still Claude Code's to clamp.
+      expect(SFt(facts('claude-opus-4-7', 1_000_000))).toBe(true);
+      expect(Cj(facts('claude-opus-4-7', 1_000_000))).toBe(200_000);
+      expect(Cj(facts('claude-sonnet-4-6', 180_000))).toBe(180_000);
+    });
+
+    it('refreshes the adapter\'s copy of the table with the resolver\'s', () => {
+      const once = applyClodexPatches(source, config).content;
+      const updated = applyClodexPatches(once, {
+        ...config,
+        'clodex:openai:mystery': { context: 131_072, display: 'Mystery (OpenAI)' },
+      });
+
+      expect(updated.results).toContainEqual({ status: 'OK', name: 'PATCH 7: per-model context window (refresh)' });
+      expect(updated.content.match(/\/\*ccpatch:ctx-credits\*\//g)).toHaveLength(1);
+      const tables = [...updated.content.matchAll(/\/\*ccpatch:ctx(?:-credits)?\*\/(?:var _ccw=\(|if\(\()(\{[^{}]*\})\)/g)]
+        .map(m => JSON.parse(m[1]!) as Record<string, number>);
+      expect(tables).toHaveLength(2);
+      for (const t of tables) expect(t['clodex:openai:mystery']).toBe(131_072);
+
+      const unchanged = applyClodexPatches(updated.content, {
+        ...config,
+        'clodex:openai:mystery': { context: 131_072, display: 'Mystery (OpenAI)' },
+      });
+      expect(unchanged.results).toContainEqual({
+        status: 'SKIP',
+        name: 'PATCH 7: per-model context window (refresh)',
+        extra: 'already patched',
+      });
+      expect(unchanged.content).toBe(updated.content);
+    });
+
+    it('refuses to refresh a bundle that carries the adapter exemption twice', () => {
+      const once = applyClodexPatches(source, config).content;
+      const snippet = /\/\*ccpatch:ctx-credits\*\/[^;]*;/.exec(once)![0];
+      const doubled = once.replace(snippet, snippet + snippet);
+
+      expect(() => applyClodexPatches(doubled, config)).toThrow(
+        'clodex patch: ambiguous anchor: PATCH 7: per-model context window (refresh)',
+      );
+    });
+
+    it('protects the adapter exemption from local patches', () => {
+      const patched = applyClodexPatches(source, config);
+      const proofs = captureBuiltInPatchProofs(patched.content, config, patched.results);
+      const credits = proofs.filter(p => p.name === 'PATCH 7: per-model context window (credits clamp)');
+
+      expect(credits).toHaveLength(1);
+      expect(credits[0]!.protectedText).toMatch(/^\/\*ccpatch:ctx-credits\*\/if\(\(\{"sol":272000/);
+      expect(builtInPatchProofsChanged(patched.content, proofs)).toBe(false);
+      const stripped = patched.content.replace(/\/\*ccpatch:ctx-credits\*\/[^;]*;/, '');
+      expect(stripped).not.toBe(patched.content);
+      expect(builtInPatchProofsChanged(stripped, proofs)).toBe(true);
+      // An old-shape bundle carries no exemption and no proof of one.
+      const old = applyClodexPatches(CLAUDE_FIXTURE, config);
+      expect(captureBuiltInPatchProofs(old.content, config, old.results).map(p => p.name))
+        .not.toContain('PATCH 7: per-model context window (credits clamp)');
+    });
+
+    it('refuses a split resolver without its adapter rather than patch half of it', () => {
+      const bare = source.replace(ADAPTER, '');
+      expect(bare).not.toContain('function SFt(');
+
+      expect(() => applyClodexPatches(bare, config)).toThrow(
+        'clodex patch: required patch failed: PATCH 7: per-model context window',
+      );
+    });
+
+    it.each([
+      {
+        what: 'a second adapter',
+        extra: 'function Dcy(e){return qYs(pTn(e))}',
+      },
+      {
+        what: 'a second selector',
+        extra: 'function Sel(e){return oat(e.model)?e.modelContextWindowWithoutContext1m:e.modelContextWindow}',
+      },
+    ])('refuses $what rather than guess which one feeds the clamp', ({ extra }) => {
+      expect(() => applyClodexPatches(`${source}\n${extra}`, config)).toThrow(
+        'clodex patch: required patch failed: PATCH 7: per-model context window',
+      );
+    });
+
+    it.each([
+      { link: 'selector reads .model', from: 'oat(e.model)', to: 'oat(e.mode)' },
+      { link: 'selector .model is its param', from: 'oat(e.model)', to: 'oat(n.model)' },
+      {
+        link: 'selector reads ...WithoutContext1m',
+        from: '?e.modelContextWindowWithoutContext1m:',
+        to: '?e.modelContextWindowWithout1m:',
+      },
+      {
+        link: 'selector 1st window is its param',
+        from: '?e.modelContextWindowWithoutContext1m:',
+        to: '?n.modelContextWindowWithoutContext1m:',
+      },
+      { link: 'selector reads modelContextWindow', from: ':e.modelContextWindow}', to: ':e.contextWindow}' },
+      {
+        link: 'selector 2nd window is its param',
+        from: ':e.modelContextWindow}',
+        to: ':n.modelContextWindow}',
+      },
+    ])('binds no adapter unless $link', ({ from, to }) => {
+      const selector = 'function pTn(e){return oat(e.model)?e.modelContextWindowWithoutContext1m:e.modelContextWindow}';
+      const altered = source.replace(selector, selector.replace(from, to));
+      expect(altered).not.toContain(selector);
+
+      expect(() => applyClodexPatches(altered, config)).toThrow(
+        'clodex patch: required patch failed: PATCH 7: per-model context window',
+      );
+    });
+
+    it.each([
+      { link: 'it calls the wrapper\'s clamp', decoy: 'function SFt(e){return qZs(pTn(e))}' },
+      { link: 'it passes its own parameter', decoy: 'function SFt(e){return qYs(pTn(n))}' },
+      { link: 'it reads through the selector', decoy: 'function SFt(e){return qYs(pTm(e))}' },
+    ])('binds no adapter unless $link', ({ decoy }) => {
+      const altered = source.replace('function SFt(e){return qYs(pTn(e))}', decoy);
+      expect(altered).toContain(decoy);
+
+      expect(() => applyClodexPatches(altered, config)).toThrow(
+        'clodex patch: required patch failed: PATCH 7: per-model context window',
+      );
+    });
+
+    it('writes no adapter exemption on a bundle whose resolver is not split', () => {
+      const patched = applyClodexPatches(`${CLAUDE_FIXTURE}\n${ADAPTER}`, config);
+
+      expect(patched.results).toContainEqual({ status: 'OK', name: 'PATCH 7: per-model context window' });
+      expect(patched.content).not.toContain('/*ccpatch:ctx-credits*/');
+      expect(patched.content).toContain(ADAPTER);
+    });
+
+    it('refuses a bundle that carries both resolver shapes rather than guess', () => {
+      expect(() => applyClodexPatches(`${source}\n${CONTEXT_RESOLVER}`, config)).toThrow(
+        'clodex patch: ambiguous anchor: PATCH 7: per-model context window',
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // PATCH 8a against the effort gate Claude Code 2.1.323 ships.
+  //
+  // 2.1.323 let the plain effort gate take a `{model,capabilities}` entry as well
+  // as a model id, so the gate binds the id before its denylist check. The old
+  // anchor required the denylist check to open the body and reported "anchor not
+  // found" on all eight published builds, which made `clodex patch` refuse the
+  // install. The xhigh and max gates kept the old shape in the same release.
+  // ---------------------------------------------------------------------------
+  describe('PATCH 8a against a gate that normalizes its model argument first', () => {
+    // Verbatim from the 2.1.323 darwin-arm64 bundle, up to the override lookup; the
+    // rest of the body is the fixture's usual fall-through. The other seven builds
+    // differ only in minified names.
+    const NORMALIZING_GATE = 'function db(e){let n=hge(e);if(Gqr(n))return!1;let r=Bqe(n,"effort");'
+      + 'if(r!==void 0)return r;return!1}';
+    const PLAIN_GATE = 'function OI(e){if(SNr(e))return!1;let t=Ede(e,"effort");if(t!==void 0)return t;return!1}';
+    // The normalizer, verbatim from the same bundle.
+    const NORMALIZER = 'function hge(e){return typeof e==="string"?e:e.model}';
+    const source = CLAUDE_FIXTURE.replace(PLAIN_GATE, `${NORMALIZER}\n${NORMALIZING_GATE}`);
+
+    /** The patched gate, pulled back out of the bundle and RUN against stubbed callees. */
+    function gateFrom(patched: string, denied: ReadonlySet<string> = new Set()): (model: unknown) => unknown {
+      const declaration = patched
+        .split('\n')
+        .find(line => line.startsWith('function db(') && line.includes('/*ccpatch:effort*/'));
+      expect(declaration).toBeDefined();
+      const make = new Function('hge', 'Gqr', 'Bqe', `${declaration}; return db;`) as (
+        hge: (entry: unknown) => unknown,
+        Gqr: (model: unknown) => boolean,
+        Bqe: (model: unknown, capability: string) => unknown,
+      ) => (model: unknown) => unknown;
+      // hge is 2.1.323's own normalizer; Bqe answers "native" so a fall-through is visible.
+      return make(
+        entry => (typeof entry === 'string' ? entry : (entry as { model: unknown }).model),
+        model => denied.has(String(model)),
+        () => 'native',
+      );
+    }
+
+    it('applies, and reads the model id the gate binds rather than its raw argument', () => {
+      expect(source, 'the fixture must carry the 2.1.323 gate').toContain(NORMALIZING_GATE);
+
+      const patched = applyClodexPatches(source, config);
+
+      expect(patched.results).toContainEqual({ status: 'OK', name: 'PATCH 8a: effort capability' });
+      expect(patched.content).toContain(
+        'function db(e){let n=hge(e);if(Gqr(n))return!1;/*ccpatch:effort*/',
+      );
+      const gate = gateFrom(patched.content);
+      expect(gate('sol')).toBe(true);
+      expect(gate('  SOL  ')).toBe(true);
+      // The case the raw argument gets wrong: String(entry) is "[object Object]".
+      expect(gate({ model: 'sol', capabilities: {} })).toBe(true);
+      expect(gate('clodex:openai:mystery')).toBe(false);
+      expect(gate({ model: 'sonnet' })).toBe('native');
+    });
+
+    it('still lets the native denylist refuse a model before the table is consulted', () => {
+      const gate = gateFrom(applyClodexPatches(source, config).content, new Set(['sol']));
+      expect(gate('sol')).toBe(false);
+      expect(gate({ model: 'sol' })).toBe(false);
+    });
+
+    // What pins the site once a leading statement is allowed is that the binding is made from
+    // the parameter and that the denylist check and the override lookup both read it. Each
+    // decoy below breaks exactly one of those links. Alongside the real gate it must neither be
+    // patched nor make the site ambiguous.
+    it.each([
+      {
+        link: 'the denylist check reads the binding',
+        decoy: 'function Dcy(e){let n=hge(e);if(Gqr(e))return!1;let r=Bqe(n,"effort");',
+      },
+      {
+        link: 'the override lookup reads the binding',
+        decoy: 'function Dcy(e){let n=hge(e);if(Gqr(n))return!1;let r=Bqe(e,"effort");',
+      },
+      {
+        link: 'the binding is made from the parameter',
+        decoy: 'function Dcy(e){let n=hge(x);if(Gqr(n))return!1;let r=Bqe(n,"effort");',
+      },
+    ])('does not bind a lookalike that breaks the rule that $link', ({ decoy: head }) => {
+      const decoy = `${head}if(r!==void 0)return r;return!1}`;
+      const patched = applyClodexPatches(`${source}\n${decoy}`, config);
+
+      expect(patched.results).toContainEqual({ status: 'OK', name: 'PATCH 8a: effort capability' });
+      expect(patched.content).toContain(decoy);
+      expect(patched.content.match(/\/\*ccpatch:effort\*\//g)).toHaveLength(1);
+    });
+
+    // 2.1.323 normalizes only the plain effort gate, but the xhigh and max gates share the
+    // anchor builder, so the same shape there must patch the same way.
+    it('patches an xhigh gate of the same shape through its binding', () => {
+      const plainXhigh = 'function I_e(e){if(SNr(e))return!1;let t=Ede(e,"xhigh_effort");'
+        + 'if(t!==void 0)return t;return!1}';
+      const normalizedXhigh = 'function I_e(e){let n=hge(e);if(SNr(n))return!1;let t=Ede(n,"xhigh_effort");'
+        + 'if(t!==void 0)return t;return!1}';
+      expect(source).toContain(plainXhigh);
+
+      const patched = applyClodexPatches(source.replace(plainXhigh, normalizedXhigh), config);
+
+      expect(patched.results).toContainEqual({ status: 'OK', name: 'PATCH 8b: xhigh effort capability' });
+      expect(patched.content).toMatch(
+        /function I_e\(e\)\{let n=hge\(e\);if\(SNr\(n\)\)return!1;\/\*ccpatch:xhigh-effort\*\/var _ccv=[^;]*\[String\(n\|\|""\)/,
+      );
+    });
+
+    // The same 2.1.323 module also ships the opposite helper, `cqn`, which turns an id INTO an
+    // entry. A gate bound through that would key the table on an object and never match, while
+    // the site still reported OK. It has to fail instead, so the release canary sees it.
+    it('refuses a gate whose binding comes from a helper that does not return the id', () => {
+      const entryNormalizer = source
+        .replace(NORMALIZER, 'function cqn(e){return typeof e==="string"?{model:e,canonical:at(e)}:e}')
+        .replace('let n=hge(e);', 'let n=cqn(e);');
+      expect(entryNormalizer).toContain('let n=cqn(e);');
+
+      const patched = applyClodexPatches(entryNormalizer, config);
+
+      expect(patched.results).toContainEqual({
+        status: 'FAIL',
+        name: 'PATCH 8a: effort capability',
+        extra: 'cqn is not a model-id normalizer',
+      });
+      expect(patched.content).not.toContain('/*ccpatch:effort*/');
+    });
+
+    it('keeps reading the bound id when a later run refreshes the table', () => {
+      const once = applyClodexPatches(source, config).content;
+      const updated = applyClodexPatches(once, {
+        ...config,
+        'clodex:openai:mystery': {
+          ...config['clodex:openai:mystery'],
+          effort: { levels: ['low', 'medium', 'high'], defaultLevel: 'high' },
+        },
+      });
+
+      expect(updated.results).toContainEqual({
+        status: 'OK',
+        name: 'PATCH 8a: effort capability (refresh)',
+      });
+      const gate = gateFrom(updated.content);
+      expect(gate({ model: 'clodex:openai:mystery' })).toBe(true);
+      expect(gate({ model: 'sol' })).toBe(true);
     });
   });
 
