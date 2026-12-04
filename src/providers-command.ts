@@ -30,6 +30,12 @@ import type { RegistryProvider } from './registry/types.js';
 import { refreshAllProviderModels, refreshProviderModelsWithCredential } from './registry/refresh-models.js';
 import { authenticateProvider, providerAuthHelpText, validateOAuthAccountName, type ProviderAuthMethod } from './registry/provider-auth.js';
 import { supportsNativeOAuth } from './oauth/types.js';
+import { CHATGPT_SIWC_PROVIDER_ID, isChatGptSiwcProvider } from './registry/provider-kind.js';
+
+/** Interactive label for Sign in with ChatGPT, the recommended ChatGPT-plan sign-in. */
+export const CHATGPT_SIGN_IN_LABEL = 'ChatGPT (Sign in with ChatGPT)';
+/** Interactive label for the deprecated Codex-client sign-in. */
+export const CODEX_SIGN_IN_LABEL = 'OpenAI (ChatGPT, Codex sign-in — deprecated)';
 import { browseAllModels } from './prompts.js';
 import {
   cachedModelToLocal,
@@ -111,6 +117,8 @@ export function parseProvidersArgs(args: string[]): {
   authMethod?: ProviderAuthMethod;
   authAccount?: string;
   fromOpenCode?: boolean;
+  /** `--new-registration` (Sign in with ChatGPT): register the slot anew. */
+  newRegistration?: boolean;
   error?: string;
 } {
   if (args.length === 0) return { subcommand: 'hub', showHelp: false };
@@ -129,12 +137,14 @@ export function parseProvidersArgs(args: string[]): {
     let authMethod: ProviderAuthMethod | undefined;
     let authAccount: string | undefined;
     let fromOpenCode = false;
+    let newRegistration = false;
     const positional: string[] = [];
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i]!;
       if (arg === '--native') authMethod = 'native';
       else if (arg === '--browser') authMethod = 'browser';
       else if (arg === '--from-opencode') fromOpenCode = true;
+      else if (arg === '--new-registration') newRegistration = true;
       else if (arg === '--account') {
         const value = rest[i + 1];
         if (!value || value.startsWith('-')) {
@@ -161,7 +171,7 @@ export function parseProvidersArgs(args: string[]): {
           : `GitHub Copilot signs in by importing OpenCode's login: clodex providers auth ${GITHUB_COPILOT_PROVIDER_ID} --from-opencode`,
       };
     }
-    if (fromOpenCode && (authMethod !== undefined || authAccount !== undefined)) {
+    if (fromOpenCode && (authMethod !== undefined || authAccount !== undefined || newRegistration)) {
       return { subcommand: 'auth', showHelp: false, error: '--from-opencode takes no other auth options.' };
     }
     return {
@@ -171,6 +181,7 @@ export function parseProvidersArgs(args: string[]): {
       authMethod,
       authAccount,
       ...(fromOpenCode ? { fromOpenCode } : {}),
+      ...(newRegistration ? { newRegistration } : {}),
     };
   }
   if (first === 'remove') {
@@ -195,15 +206,15 @@ ${pc.bold('Usage:')}
   clodex providers list
   clodex providers remove <id>
   clodex providers refresh-models [id]
-  clodex providers auth openai
-  clodex providers auth openai --browser
+  clodex providers auth chatgpt
+  clodex providers auth openai    (deprecated Codex sign-in)
   clodex providers auth github-copilot --from-opencode
 
 ${pc.bold('Subcommands:')}
   (none)      Provider hub wizard
   add         Add a built-in provider, a custom OpenAI-compatible server, or sign in with ChatGPT
-  auth        Sign in with ChatGPT/Codex-plan OAuth (device code, or --browser), or reuse
-              OpenCode's GitHub Copilot login (--from-opencode)
+  auth        Sign in with ChatGPT (chatgpt, browser), the deprecated Codex sign-in (openai),
+              or reuse OpenCode's GitHub Copilot login (--from-opencode)
   list        Show configured providers
   remove      Remove a provider by id
   refresh-models  Update cached model lists`;
@@ -276,7 +287,9 @@ export function accountSwitchOutcome(
         ok: false,
         message: effective.fromEnvironment
           ? `Saved ${savedLabel} for ${providerName} (provider disabled), but ${OAUTH_ACCOUNT_ENV}=${effective.name} `
-            + `names no such account — enabling it in this shell will fail until the variable is unset or corrected.${blockedOverride}`
+            + `names no such account — ${effective.leftOut
+              ? 'if enabled in this shell, it is left out of launches while the variable is set'
+              : 'enabling it in this shell will fail until the variable is unset or corrected'}.${blockedOverride}`
           : `Saved ${savedLabel} for ${providerName} (provider disabled), but that account no longer exists — `
             + `enabling the provider will fail.${blockedOverride}`,
       };
@@ -302,7 +315,9 @@ export function accountSwitchOutcome(
       ok: false,
       message: effective.fromEnvironment
         ? `Saved ${savedLabel} for ${providerName}, but ${OAUTH_ACCOUNT_ENV}=${effective.name} `
-          + `names no such account — every launch fails until it is unset or corrected.${blockedOverride}`
+          + `names no such account — ${effective.leftOut
+            ? 'this provider is left out of launches while the variable is set'
+            : 'every launch fails until it is unset or corrected'}.${blockedOverride}`
         : `Saved ${savedLabel} for ${providerName}, but it names no existing account — `
           + `every launch fails.${blockedOverride}`,
     };
@@ -382,7 +397,9 @@ export function accountSwitchHint(
         ? `; ${effective.credentialOverride.variable} cannot bypass account selection`
         : '';
       return effective.fromEnvironment
-        ? `${OAUTH_ACCOUNT_ENV}=${effective.name} names no such account — enabling this provider will fail${masked}${blockedOverride}`
+        ? `${OAUTH_ACCOUNT_ENV}=${effective.name} names no such account — ${effective.leftOut
+          ? 'if enabled, this provider is left out of launches'
+          : 'enabling this provider will fail'}${masked}${blockedOverride}`
         : `Selected account "${effective.name}" no longer exists — enabling this provider will fail${blockedOverride}`;
     }
     if (effective.kind === 'slot') {
@@ -405,7 +422,9 @@ export function accountSwitchHint(
       ? `; ${effective.credentialOverride.variable} cannot bypass account selection`
       : '';
     return effective.fromEnvironment
-      ? `${OAUTH_ACCOUNT_ENV}=${effective.name} names no such account — every launch fails${also}`
+      ? `${OAUTH_ACCOUNT_ENV}=${effective.name} names no such account — ${effective.leftOut
+        ? 'this provider is left out of launches; its models are unavailable'
+        : 'every launch fails'}${also}`
         + blockedOverride
       : `Selected account "${effective.name}" no longer exists — every launch fails; clear it here${blockedOverride}`;
   }
@@ -456,9 +475,14 @@ async function runProvidersAuthWithCleanupState(
   method?: ProviderAuthMethod,
   cleanupState?: ProviderCommandCleanupState,
   account?: string,
+  newRegistration?: boolean,
 ): Promise<number> {
   try {
-    const result = await authenticateProvider(providerId, { method, account });
+    const result = await authenticateProvider(providerId, {
+      method,
+      account,
+      ...(newRegistration ? { newRegistration } : {}),
+    });
     // Print the NORMALIZED slot name: the credential is stored under it, and
     // applySelectedOAuthAccount does not normalize the env value, so echoing
     // the raw spelling ("Work") would recommend a selector that fails.
@@ -613,7 +637,7 @@ export async function runProvidersRefreshModels(
 export async function runProvidersList(): Promise<number> {
   const entries = await resolveProvidersForDisplay();
   if (entries.length === 0) {
-    p.log.info('No providers configured. Run clodex providers add or clodex providers auth openai.');
+    p.log.info('No providers configured. Run clodex providers add or clodex providers auth chatgpt.');
     return 0;
   }
 
@@ -692,11 +716,20 @@ async function runProvidersAddWithCleanupState(
   const configuredIds = providers.map(provider => provider.id);
   const options: Array<{ value: string; label: string; hint: string }> = [];
 
+  // Each sign-in is offered while its own provider is unconfigured: a Codex sign-in
+  // already in place must not hide Sign in with ChatGPT, nor the reverse.
+  if (!configuredIds.includes(CHATGPT_SIWC_PROVIDER_ID)) {
+    options.push({
+      value: 'chatgpt',
+      label: CHATGPT_SIGN_IN_LABEL,
+      hint: 'recommended — browser sign-in, uses your ChatGPT plan, no API key needed',
+    });
+  }
   if (!configuredIds.includes('openai-oauth')) {
     options.push({
       value: 'oauth',
-      label: 'Sign in with ChatGPT (Plus/Pro plan)',
-      hint: 'OAuth (device code or browser) — no API key needed',
+      label: CODEX_SIGN_IN_LABEL,
+      hint: 'device code or browser — use Sign in with ChatGPT instead',
     });
   }
   for (const template of listRegistryAddableTemplates(providers)) {
@@ -724,6 +757,9 @@ async function runProvidersAddWithCleanupState(
     return 0;
   }
 
+  if (choice === 'chatgpt') {
+    return runProvidersAuthWithCleanupState(CHATGPT_SIWC_PROVIDER_ID, 'browser', cleanupState);
+  }
   if (choice === 'oauth') {
     const method = await promptOAuthMethod();
     if (method === null) return 0;
@@ -770,7 +806,9 @@ async function runProvidersRemoveWithCleanupState(
     }
   }
 
-  const result = await removeProviderFromRegistry(id);
+  const result = await removeProviderFromRegistry(id, {
+    onSigningOut: () => p.log.step('Signing clodex out of ChatGPT…'),
+  });
   reportCredentialCleanup(
     result.credentialCleanupPending === true,
     cleanupState,
@@ -789,6 +827,14 @@ async function runProvidersRemoveWithCleanupState(
   if (result.credentialDeleted) {
     p.log.info('Provider API key removed from the credential store.');
   }
+  if (result.remoteSignOut === 'confirmed') {
+    p.log.info('Signed clodex out of ChatGPT.');
+  } else if (result.remoteSignOut === 'unconfirmed') {
+    p.log.warn(
+      'ChatGPT did not confirm the sign-out. To disconnect clodex from your ChatGPT account, '
+      + 'remove it from the connected apps in ChatGPT\'s settings.',
+    );
+  }
   return 0;
 }
 
@@ -804,7 +850,7 @@ async function runProviderDetail(id: string): Promise<'back' | 'removed'> {
   const registry = loadRegistry();
   const provider = registry.providers.find(pr => pr.id === id);
   if (!provider) return 'back';
-  const effective = resolveActiveAccount(provider);
+  const effective = resolveActiveAccount(provider, process.env, registry.providers);
 
   // The detail/browse surface must describe the same account a launch from
   // this process will use. If the selection is broken, fail closed to an
@@ -904,7 +950,8 @@ async function runProviderDetail(id: string): Promise<'back' | 'removed'> {
   }
 
   if (action === 'auth') {
-    const method = await promptOAuthMethod();
+    // Sign in with ChatGPT is browser-only; only the Codex sign-in has a method to pick.
+    const method = isChatGptSiwcProvider(provider) ? 'browser' : await promptOAuthMethod();
     if (method === null) return 'back';
     await runWithCredentialCleanup(state =>
       runProvidersAuthWithCleanupState(id, method, state));
@@ -974,7 +1021,7 @@ async function runProviderDetail(id: string): Promise<'back' | 'removed'> {
       const outcome = accountSwitchOutcome(
         currentProvider.name,
         result.account,
-        resolveActiveAccount(currentProvider),
+        resolveActiveAccount(currentProvider, process.env, loadRegistry().providers),
       );
       const selectedCatalogReady = projectProviderCachedModels(currentProvider).length > 0;
       if (
@@ -1036,12 +1083,22 @@ export async function runProvidersHub(): Promise<number> {
     }
 
     const configuredIds = new Set(entries.map(entry => entry.id));
-    if (listVisibleOAuthTemplates(configuredIds).length > 0) {
-      options.push({ value: 'auth-menu', label: '→ Sign in with ChatGPT (OAuth)', hint: 'device code or browser' });
+    const visibleOAuth = new Set(listVisibleOAuthTemplates(configuredIds).map(template => template.id));
+    if (visibleOAuth.has(CHATGPT_SIWC_PROVIDER_ID)) {
+      options.push({ value: 'auth-chatgpt', label: `→ ${CHATGPT_SIGN_IN_LABEL}`, hint: 'recommended — browser sign-in' });
+    } else if (configuredIds.has(CHATGPT_SIWC_PROVIDER_ID)) {
+      options.push({
+        value: 'auth-account-chatgpt',
+        label: '→ Add another ChatGPT account',
+        hint: 'named slot; pick which one launches via Switch account',
+      });
+    }
+    if (visibleOAuth.has('openai-oauth')) {
+      options.push({ value: 'auth-menu', label: `→ ${CODEX_SIGN_IN_LABEL}`, hint: 'device code or browser' });
     } else if (configuredIds.has('openai-oauth')) {
       options.push({
         value: 'auth-account',
-        label: '→ Add another ChatGPT account',
+        label: '→ Add another Codex sign-in account (deprecated)',
         hint: 'named slot; pick which one launches via Switch account',
       });
     }
@@ -1065,6 +1122,11 @@ export async function runProvidersHub(): Promise<number> {
       await runProvidersRefreshModels();
       continue;
     }
+    if (choice === 'auth-chatgpt') {
+      await runWithCredentialCleanup(state =>
+        runProvidersAuthWithCleanupState(CHATGPT_SIWC_PROVIDER_ID, 'browser', state));
+      continue;
+    }
     if (choice === 'auth-menu') {
       const method = await promptOAuthMethod();
       if (method === null) continue;
@@ -1072,7 +1134,8 @@ export async function runProvidersHub(): Promise<number> {
         runProvidersAuthWithCleanupState('openai', method, state));
       continue;
     }
-    if (choice === 'auth-account') {
+    if (choice === 'auth-account' || choice === 'auth-account-chatgpt') {
+      const siwc = choice === 'auth-account-chatgpt';
       const name = await p.text({
         message: 'Name for this account (choose which one launches with: clodex providers)',
         placeholder: 'work',
@@ -1086,10 +1149,10 @@ export async function runProvidersHub(): Promise<number> {
         },
       });
       if (p.isCancel(name)) continue;
-      const accountMethod = await promptOAuthMethod();
+      const accountMethod = siwc ? 'browser' : await promptOAuthMethod();
       if (accountMethod === null) continue;
       await runWithCredentialCleanup(state =>
-        runProvidersAuthWithCleanupState('openai', accountMethod, state, String(name)));
+        runProvidersAuthWithCleanupState(siwc ? CHATGPT_SIWC_PROVIDER_ID : 'openai', accountMethod, state, String(name)));
       continue;
     }
     if (typeof choice === 'string' && choice.startsWith('provider:')) {
@@ -1141,7 +1204,13 @@ export async function runProvidersCommand(args: string[]): Promise<number> {
       return runWithCredentialCleanup(state => runGitHubCopilotImportWithCleanupState(state));
     }
     return runWithCredentialCleanup(state =>
-      runProvidersAuthWithCleanupState(parsed.removeId!, parsed.authMethod, state, parsed.authAccount));
+      runProvidersAuthWithCleanupState(
+        parsed.removeId!,
+        parsed.authMethod,
+        state,
+        parsed.authAccount,
+        parsed.newRegistration,
+      ));
   }
 
   relayIntro('Your providers');

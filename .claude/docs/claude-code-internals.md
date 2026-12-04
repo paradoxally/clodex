@@ -295,6 +295,19 @@ its only reference in its module besides its declaration is `Bg`'s call. PATCH 7
 of `Bg`, which keeps the lookup ahead of the env override and the clamp, as it was in `rg`. A lookup
 in `T1` would land behind the clamp.
 
+**2.1.335 dropped the options object's default** (verified all eight builds; darwin-arm64 names):
+
+```js
+function jh(e,n,r){let g=sB(e,n,r?.context1mBeta??qft(e));return mVa(g,r?.longContextCredits)?Bx:g}
+function mVa(e,n=Lgt()){return n&&Nk()===void 0&&e>Bx}
+```
+
+Behaviour is unchanged: a consumer that passes no options object — most of them; the model-facts
+record still passes explicit flags — gets the beta flag from `qft(e)`, as the old default did, and
+`r?.longContextCredits` is `undefined`, so the clamp's own default reads the same latch (now after
+the inner call rather than before it). The inner resolver is still reachable only through the
+wrapper, and the adapter trio below is the same shape (`Zzn`/`jw`/`LXt`).
+
 **The clamp has a second application, on the stored window.** The model-facts record (`kl()`)
 stores `Bg(…,{longContextCredits:!1})`, unclamped, and is then read through one adapter in another
 module, which imports the clamp from `Bg`'s module under the same name:
@@ -337,7 +350,7 @@ It lives on the in-memory host: it survives `/clear` and in-process resume, the 
 key, no Claude.ai OAuth or gateway token) does not satisfy the auth precondition, so by reading the
 gate it is not set there; that was not observed on a live session.
 
-## The shared child-environment builder (verified 2.1.221, re-verified 2.1.239, 2.1.260, 2.1.290, 2.1.304 and 2.1.321)
+## The shared child-environment builder (verified 2.1.221, re-verified 2.1.239, 2.1.260, 2.1.290, 2.1.304, 2.1.321 and 2.1.335)
 
 The shared child-env builder — `pH()` in 2.1.221, with 14 call sites there and 16 in every 2.1.239
 build. The split that matters for bridge isolation:
@@ -364,7 +377,10 @@ three env sources from a helper returning
 `{proxyEnv:…getAgentProxyEnv?.()??{},settingsEnvForChildren:…,ownEnv:process.env}` and destructures
 them, spreads the destructured `ownEnv` where it used to spread `process.env`
 (`c={...n,...s}`), and picks its returned copy with a condition
-(`d=(N||a)&&x()!=="windows"?b:{...c}`). That is why PATCH 10's anchor
+(`d=(N||a)&&x()!=="windows"?b:{...c}`), and `qs(e)` (darwin-arm64) in 2.1.335, which makes a call
+before its opening `let` (`function qs(e){b();let{proxyEnv:n,…`; `b()` adds the session access
+token, read through the typed env accessor, and the session ingress token to a redaction set unless
+an early-out skips both, and writes no environment). That is why PATCH 10's anchor
 identifies the function by landmarks inside its body that survive all of that — the agent-proxy env
 it folds in (`getAgentProxyEnv`, spelled inline by every measured builder from 2.1.246 to 2.1.314,
 and the destructured `proxyEnv:` key from 2.1.321, with the
@@ -375,7 +391,13 @@ required-literal, nested-function
 and brace-balance checks — rather than by counting bindings or by naming a statement upstream is
 free to delete.
 
-**Two paths overlay the child env AFTER PATCH 10's restore, and neither is inside the builder.**
+**Two paths overlay the child env AFTER PATCH 10's restore from outside the builder.** (A third
+overlay sits inside it: from 2.1.323 the helper also returns `personsValues`, which the builder lays
+over the restored copy. It is always empty in 2.1.323 and 2.1.325; in 2.1.335 it is built from Claude
+Code's hybrid-connection registry and a second imported source (`Ie()`: `aWn()` and `Bmn()`). A
+review READ of the 2.1.335 bundle, not executed, found a key enters only when a settings source or a
+host `env.set` call spells the value currently in `process.env`, and the child then gets Claude
+Code's routed value; it found no path from clodex's launch env alone.)
 The merge is `{...<restored>,...<settingsColour>,...<agentProxy>,...<remote>}` (from 2.1.290:
 settings env for children laid over a copy of `<restored>`, then `{...<agentProxy>,...<remote>}`
 assigned over that), so the agent-proxy helper wins over the reverted values. Its active branch returns Claude Code's own proxy and is
@@ -597,6 +619,42 @@ those, so nothing heals and every later turn fails the same way. The reverse swi
 clodex envelope sent to Anthropic costs one rejected request, then the retry succeeds without any
 thinking — and the marker also drops the OpenAI reasoning from later OpenAI turns in that
 transcript (observed live, 2.1.281, OpenAI -> haiku -> OpenAI).
+
+## `x-should-retry` on an HTTP error (verified 2.1.325, darwin-arm64)
+
+Read, not executed, from the extracted 2.1.325 `darwin-arm64` bundle. It is why clodex answers a
+final Sign in with ChatGPT plan error with `x-should-retry: false` (`src/chatgpt-plan-errors.ts`).
+Two layers decide whether a failed request is resent:
+
+- **The Anthropic SDK's `shouldRetry`** (the client class) is, in order: a 401 with a cached auth
+  token not yet refreshed for this 401 invalidates the cache and retries; then
+  `x-should-retry: "true"` retries and `"false"` does not; then 408, 409, 429 and `>= 500` retry.
+- **Claude Code's own predicate** (`vns(e, n)`), in order, as far as the header is concerned:
+  - `bgt(e)` (an `APIError` with status 429, or a sibling check) **and** `x-should-retry ===
+    "false"` **and** status 429/529 (or 503 on first party) **and** (`qxe()`, the
+    `CLAUDE_CODE_RETRY_WATCHDOG` env, or `n`, or `Egt(e)`, true whenever the header is
+    `"false"`) **and** the `anthropic-ratelimit-unified-overage-disabled-reason` header is not
+    `"fetch_error"`: **no retry**. A 429 carrying `x-should-retry: false` and no such header
+    therefore stops here.
+  - Next, `if(qxe()&&bgt(e))return!0` (the retry watchdog env), then `qP(e)`:
+    `CLAUDE_CODE_REMOTE` set and status 401 or 403 retries — a **remote session retries a 403**
+    before the header is read again.
+  - **Before the header is read again:** `if(Fa()&&Wn()?.accessToken&&(e.status===401||vY(e)))
+    return!0` — signed in with a Claude.ai account (the normal case in proxy mode), a **401 is
+    retried whatever the header says**. In endpoint mode clodex sets `ANTHROPIC_API_KEY`, `Fa()` is
+    false, and the 401 reaches the header check below.
+  - `x-should-retry === "true"` retries (with conditions); then `if(Egt(e))return!1` — any other
+    status carrying `"false"` stops.
+  - The status rules follow: 408 and 409 retry, 401 retries (after `jCt()`), 429 retries outside
+    subscriber limits, `>= 500` retries, everything else stops. A 403 or 400 is not retried with
+    or without the header.
+
+So for what clodex emits (no `anthropic-ratelimit-unified-overage-disabled-reason` header) in an
+ordinary local session (no `CLAUDE_CODE_REMOTE`, no `CLAUDE_CODE_RETRY_WATCHDOG`): a final plan error
+answered 429 (the usage limit) is tried once by the client, and so are 403 and 400 (not retried
+anyway). Exceptions: a remote session retries the 403s; for `subscription_sharing_invalid_user` (401)
+in proxy mode with a Claude.ai login, the client retries to its limit. clodex sends each of those
+retries upstream exactly once.
 
 ## Voice dictation transport (verified 2.1.263, darwin-arm64)
 
