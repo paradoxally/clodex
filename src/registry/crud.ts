@@ -288,6 +288,22 @@ export async function setActiveOAuthAccount(
   }));
 }
 
+/** Set a provider's enabled flag; `changed` is false when it already had that value. */
+export function setProviderEnabled(
+  id: string,
+  enabled: boolean,
+): { found: boolean; changed: boolean; name?: string } {
+  return withRegistryWriteLockSync(() => {
+    const registry = loadRegistryStrict();
+    const provider = registry.providers.find(p => p.id === id);
+    if (!provider) return { found: false, changed: false };
+    if (provider.enabled === enabled) return { found: true, changed: false, name: provider.name };
+    provider.enabled = enabled;
+    saveRegistry(registry);
+    return { found: true, changed: true, name: provider.name };
+  });
+}
+
 export function toggleProviderEnabled(id: string): { toggled: boolean; enabled?: boolean; error?: string } {
   return withRegistryWriteLockSync(() => {
     const registry = loadRegistryStrict();

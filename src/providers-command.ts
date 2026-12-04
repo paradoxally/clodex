@@ -21,6 +21,7 @@ import { runCustomEndpointAddFlow } from './providers-custom-add.js';
 import {
   removeProviderFromRegistry,
   setActiveOAuthAccount,
+  setProviderEnabled,
   toggleProviderEnabled,
 } from './registry/crud.js';
 import { reconcilePendingCredentialDeletes } from './registry/credential-lifecycle.js';
@@ -59,7 +60,8 @@ import {
   relayIntro,
 } from './ui.js';
 
-export type ProvidersSubcommand = 'hub' | 'add' | 'list' | 'remove' | 'refresh-models' | 'auth' | 'help';
+export type ProvidersSubcommand =
+  | 'hub' | 'add' | 'list' | 'remove' | 'enable' | 'disable' | 'refresh-models' | 'auth' | 'help';
 
 const CREDENTIAL_CLEANUP_PENDING_MESSAGE =
   'Credential cleanup is pending and will be retried by the next provider command.';
@@ -189,6 +191,12 @@ export function parseProvidersArgs(args: string[]): {
     if (rest.length > 1) return { subcommand: 'remove', showHelp: false, error: `Unknown remove option: ${rest[1]}` };
     return { subcommand: 'remove', showHelp: false, removeId: rest[0] };
   }
+  if (first === 'enable' || first === 'disable') {
+    if (rest.length !== 1 || rest[0]!.startsWith('-')) {
+      return { subcommand: first, showHelp: false, error: `Usage: clodex providers ${first} <id>` };
+    }
+    return { subcommand: first, showHelp: false, removeId: rest[0] };
+  }
   if (first === 'refresh-models') {
     if (rest.length === 0) return { subcommand: 'refresh-models', showHelp: false };
     if (rest.length > 1) return { subcommand: 'refresh-models', showHelp: false, error: `Unknown refresh-models option: ${rest[1]}` };
@@ -205,6 +213,8 @@ ${pc.bold('Usage:')}
   clodex providers add
   clodex providers list
   clodex providers remove <id>
+  clodex providers enable <id>
+  clodex providers disable <id>
   clodex providers refresh-models [id]
   clodex providers auth chatgpt
   clodex providers auth openai    (deprecated Codex sign-in)
@@ -217,6 +227,8 @@ ${pc.bold('Subcommands:')}
               or reuse OpenCode's GitHub Copilot login (--from-opencode)
   list        Show configured providers
   remove      Remove a provider by id
+  enable      Show a provider's models again, in clodex and in a patched Claude Code
+  disable     Hide a provider's models, keeping its sign-in (a new Claude Code session applies it)
   refresh-models  Update cached model lists`;
 }
 
@@ -917,7 +929,7 @@ async function runProviderDetail(id: string): Promise<'back' | 'removed'> {
     {
       value: 'toggle',
       label: provider.enabled ? 'Disable provider' : 'Enable provider',
-      hint: provider.enabled ? 'Hide from clodex claude picker' : 'Show in clodex claude picker',
+      hint: provider.enabled ? 'Hide its models from clodex and Claude Code' : 'Show its models in clodex and Claude Code',
     },
     { value: 'remove', label: 'Remove provider', hint: 'Delete from registry and credential store when safe' },
     { value: 'back', label: 'Back', hint: '' },
@@ -1056,6 +1068,7 @@ async function runProviderDetail(id: string): Promise<'back' | 'removed'> {
     const result = toggleProviderEnabled(id);
     if (result.toggled) {
       p.log.success(`${provider.name} ${result.enabled ? 'enabled' : 'disabled'}.`);
+      reportProviderVisibilityChange();
     }
     return 'back';
   }
@@ -1163,6 +1176,28 @@ export async function runProvidersHub(): Promise<number> {
   }
 }
 
+function reportProviderVisibilityChange(): void {
+  p.log.info('Start a new Claude Code session to see the change in /model and the Agent tool.');
+  const restartWarning = accountSwitchServerRestartWarning(readLiveServerRuntimeStates().length);
+  if (restartWarning) p.log.warn(restartWarning);
+}
+
+function runProvidersSetEnabled(id: string, enabled: boolean): number {
+  const result = setProviderEnabled(id, enabled);
+  if (!result.found) {
+    p.log.error(`Provider not found: ${id}`);
+    return 1;
+  }
+  const state = enabled ? 'enabled' : 'disabled';
+  if (!result.changed) {
+    p.log.info(`${result.name ?? id} is already ${state}.`);
+    return 0;
+  }
+  p.log.success(`${result.name ?? id} ${state}.`);
+  reportProviderVisibilityChange();
+  return 0;
+}
+
 export async function runProvidersCommand(args: string[]): Promise<number> {
   const parsed = parseProvidersArgs(args);
   if (parsed.error) {
@@ -1193,6 +1228,9 @@ export async function runProvidersCommand(args: string[]): Promise<number> {
   if (parsed.subcommand === 'remove' && parsed.removeId) {
     return runWithCredentialCleanup(state =>
       runProvidersRemoveWithCleanupState(parsed.removeId!, false, state));
+  }
+  if ((parsed.subcommand === 'enable' || parsed.subcommand === 'disable') && parsed.removeId) {
+    return runProvidersSetEnabled(parsed.removeId, parsed.subcommand === 'enable');
   }
   if (parsed.subcommand === 'refresh-models') return runProvidersRefreshModels(parsed.removeId);
   if (parsed.subcommand === 'auth') {

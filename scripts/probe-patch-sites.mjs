@@ -41,6 +41,12 @@ export const PROBE_PATCH_CONFIG = Object.freeze({
 });
 
 /**
+ * `clodex patch` ships runtime mode, which reads the models from a file at startup instead of
+ * carrying PROBE_PATCH_CONFIG's literals, so that is the mode each build is probed in.
+ */
+export const PROBE_PATCH_OPTIONS = Object.freeze({ runtime: true });
+
+/**
  * Every site PROBE_PATCH_CONFIG is expected to exercise, in the order applyClodexPatches runs them.
  *
  * A name that stops appearing is as serious as one that fails: a site nobody attempts is a site
@@ -80,14 +86,14 @@ const joinNames = (names) => names.join('; ');
  *   summary: {applied: number, skipped: number, failed: number, total: number},
  * }}
  */
-export function checkPatchSites(source) {
+export function checkPatchSites(source, options = PROBE_PATCH_OPTIONS) {
   const sites = [];
   const failures = [];
   let patchedSource = null;
   let aborted = '';
 
   try {
-    const outcome = applyClodexPatches(source, PROBE_PATCH_CONFIG);
+    const outcome = applyClodexPatches(source, PROBE_PATCH_CONFIG, options);
     patchedSource = outcome.content;
     sites.push(...outcome.results);
   } catch (err) {

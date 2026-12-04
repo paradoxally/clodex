@@ -22,6 +22,7 @@
 // skip the resolver and /model picker patches).
 
 import { isReservedModelAlias } from './model-aliases.js';
+import { claudeRuntimeField } from './claude-runtime-reader.js';
 import {
   CHILD_NETWORK_ENV_VARS,
   NETWORK_ENV_CONTRACT_VAR,
@@ -239,8 +240,16 @@ import {
  * 24 — the fork's set at 23 plus upstream's PATCH 7 optional-options and
  * PATCH 10 leading-call changes at 21 (upstream); a number neither side had
  * named.
+ *
+ * 25 (fork) — `clodex patch` applies the runtime mode: PATCH 1, 3, 4, 5, 6, 7,
+ * 8a/8b/8c, 9 and 11 read their models from `claude-runtime.json` at startup
+ * instead of carrying literals, so favorites, aliases, enabled providers,
+ * context windows and effort levels no longer change the patched bytes or the
+ * config hash. A binary patched before this carries its models baked in and
+ * never sees the file, so it has to be replaced; this is the last re-patch a
+ * model change forces.
  */
-export const PATCH_TRANSFORMS_VERSION = 24;
+export const PATCH_TRANSFORMS_VERSION = 25;
 
 /**
  * How long a hook must have been running before its banner is drawn on the
@@ -364,9 +373,48 @@ export function formatPatchSiteLine(result: PatchSiteResult): string {
  * `PatchApplyError` when the config is invalid or a required site fails —
  * nothing should be written to the binary in that case.
  */
-export function applyClodexPatches(source: string, config: PatchScriptModelConfig): ApplyPatchesOutcome {
+export interface ApplyPatchesOptions {
+  /**
+   * Emit lookups into the runtime file (`claude-runtime-reader.ts`) instead of literals, so the
+   * patched bytes do not depend on `config` and a model change needs only a new session. `config`
+   * is ignored. Every model-carrying site then applies even with no models configured, because the
+   * file may list some later.
+   */
+  runtime?: boolean;
+}
+
+/** The marker each runtime-mode site leaves, which is also what makes a re-run a SKIP. */
+export const RUNTIME_PATCH_MARKERS = {
+  agentEnum: '/*ccpatch:rt-agent-enum*/',
+  knownAliases: '/*ccpatch:rt-known-aliases*/',
+  aliasResolver: '/*ccpatch:rt-alias-resolver*/',
+  picker: '/*ccpatch:rt-picker*/',
+  catalogPicker: '/*ccpatch:rt-catalog-picker*/',
+  agentModels: '/*ccpatch:rt-agent-models*/',
+  contextWindow: '/*ccpatch:rt-ctx*/',
+  contextCredits: '/*ccpatch:rt-ctx-credits*/',
+  effort: '/*ccpatch:rt-effort*/',
+  xhighEffort: '/*ccpatch:rt-xhigh-effort*/',
+  maxEffort: '/*ccpatch:rt-max-effort*/',
+  defaultEffort: '/*ccpatch:rt-default-effort*/',
+} as const;
+
+/** The append snippet both picker sites inject in runtime mode, bound to the options array. */
+export function runtimePickerAppend(marker: string, options: string): string {
+  return marker + claudeRuntimeField('pickerOptions') + '.forEach(function(_o){if(!' + options
+    + '.some(function(_i){return _i.value===_o.value}))' + options
+    + '.push({value:_o.value,label:_o.label,description:_o.description})})';
+}
+
+export function applyClodexPatches(
+  source: string,
+  config: PatchScriptModelConfig,
+  options: ApplyPatchesOptions = {},
+): ApplyPatchesOutcome {
   let js = source;
-  const MODEL_CONFIG = config;
+  const RUNTIME = options.runtime === true;
+  const MODEL_CONFIG = RUNTIME ? {} : config;
+  const RT = RUNTIME_PATCH_MARKERS;
 
   // ---- derive helpers ------------------------------------------------------
   // alias -> model id (only for entries that define an alias)
@@ -468,7 +516,7 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
   }
   const ALIASES = Object.keys(ALIAS_TO_ID);
   const MODELS = Object.keys(MODEL_CONFIG);
-  if (MODELS.length === 0) fail('clodex patch: MODEL_CONFIG is empty');
+  if (MODELS.length === 0 && !RUNTIME) fail('clodex patch: MODEL_CONFIG is empty');
 
   const reEsc = (s: string) => s.replace(/[.*+?^$\{\}()|[\]\\]/g, '\\$&');
   const q = (s: string) => JSON.stringify(s); // safe JS string literal
@@ -525,6 +573,11 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
     return arrLiteral.replace(/\]\s*$/, ',' + toAdd.map(q).join(',') + ']');
   }
 
+  /** Runtime mode's counterpart: spread the runtime identities in before the closing bracket. */
+  function runtimeSpread(arrLiteral: string, marker: string): string {
+    return arrLiteral.replace(/\]\s*$/, ',' + marker + '...' + claudeRuntimeField('identities') + ']');
+  }
+
   // ---------------------------------------------------------------------------
   // PATCH 1 — Agent/subagent tool 'model' zod enum.
   // Anchor: the aliases array ["sonnet",...,"fable"] wrapped in an enum
@@ -552,10 +605,16 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
   applyOnce(
     'PATCH 1: Agent tool model enum',
     /((?:\.enum|model:[A-Za-z_$][\w$]*)\()(\["sonnet","opus","haiku"(?:,"[^"]+")*\])\)(\.optional\(\)\.describe\()|(model:[A-Za-z_$][\w$]*\()([A-Za-z_$][\w$]*|\[\.\.\.[A-Za-z_$][\w$]*(?:,"[^"]+")*\])\)(\.optional\(\)\.describe\(`Optional model override for this agent)/,
-    (_m, open, arr, tail, refOpen, ref, refTail) => arr !== undefined
-      ? open! + extendAliasArray(arr) + ')' + tail!
-      : refOpen! + extendAliasArray(ref!.startsWith('[') ? ref! : '[...' + ref! + ']') + ')' + refTail!,
-    { required: true, noopIsSkip: true }
+    (_m, open, arr, tail, refOpen, ref, refTail) => {
+      if (RUNTIME) {
+        const base = arr ?? (ref!.startsWith('[') ? ref! : '[...' + ref! + ']');
+        return (open ?? refOpen!) + runtimeSpread(base, RT.agentEnum) + ')' + (tail ?? refTail!);
+      }
+      return arr !== undefined
+        ? open! + extendAliasArray(arr) + ')' + tail!
+        : refOpen! + extendAliasArray(ref!.startsWith('[') ? ref! : '[...' + ref! + ']') + ')' + refTail!;
+    },
+    { required: true, noopIsSkip: true, ...(RUNTIME ? { marker: RT.agentEnum } : {}) }
   );
 
   // ---------------------------------------------------------------------------
@@ -568,8 +627,8 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
   applyOnce(
     'PATCH 3: known-alias validator list',
     /\["sonnet","opus","haiku","fable"(?:,"[^"]+")*,"opusplan"(?:,"[^"]+")*\]/,
-    (m) => extendAliasArray(m),
-    { required: true, noopIsSkip: true }
+    (m) => RUNTIME ? runtimeSpread(m, RT.knownAliases) : extendAliasArray(m),
+    { required: true, noopIsSkip: true, ...(RUNTIME ? { marker: RT.knownAliases } : {}) }
   );
 
   // ---------------------------------------------------------------------------
@@ -641,7 +700,19 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
       (a) => !new RegExp('case' + reEsc(q(a)) + ':return').test(resolver),
     );
     const cases = missing.map((a) => 'case' + q(a) + ':return ' + q(a) + ';').join('');
-    if (ALIASES.length === 0) {
+    if (RUNTIME) {
+      // A runtime alias cannot be a `case` label, so one case tests the switch's own value against
+      // the runtime set: it evaluates to that value for an alias and to NaN, which equals nothing,
+      // otherwise. The anchor reaches back to the nearest `switch(` to learn the value's name.
+      const aliases = claudeRuntimeField('aliases');
+      applyOnce(
+        'PATCH 6: alias resolver switch',
+        /switch\(([\w$]+)\)\{(?:(?!switch\()[\s\S]){0,2000}?case"best":\{[^{}]*\}/,
+        (m, value) => m + RT.aliasResolver + 'case(typeof ' + value + '=="string"&&' + aliases + '['
+          + value + ']===1?' + value + ':NaN):return ' + value + ';',
+        { required: true, marker: RT.aliasResolver },
+      );
+    } else if (ALIASES.length === 0) {
       log('SKIP', 'PATCH 6: alias resolver switch', 'no aliases configured');
     } else {
       applyOnce(
@@ -715,7 +786,9 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
     const entries = missing.map(pickerRow).join(',');
     /** The append snippet, bound to whatever this build named the options array. */
     const injectInto = (options: string) =>
-      missing.length
+      RUNTIME
+        ? runtimePickerAppend(RT.picker, options) + ';'
+        : missing.length
         ? '[' + entries + '].forEach(function(_o){if(!' + options + '.some(function(_i){return _i.value===_o.value}))' + options + '.push(_o)});'
         : '';
     const pickerSite = 'PATCH 5: model picker options';
@@ -723,7 +796,7 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
     // "the anchor can only match the picker". A harness asserts the relationship
     // and, on every real bundle, that the anchor binds at this very offset.
     const modelSelections = [...js.matchAll(/\(([\w$]+)==="opus"\|\|\1==="sonnet"\)/g)];
-    if (ALIASES.length === 0) {
+    if (ALIASES.length === 0 && !RUNTIME) {
       log('SKIP', pickerSite, 'no aliases configured');
     } else if (modelSelections.length !== 1) {
       log('FAIL', pickerSite, 'model selection appears ' + modelSelections.length + ' times (expected 1)');
@@ -732,7 +805,7 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
         pickerSite,
         /\(([\w$]+)==="opus"\|\|\1==="sonnet"\)[^;{}]*\?\[\1,([\w$]+)\]:\[\2\];for\(let ([\w$]+) of [\w$]+\)[\w$]+\(([\w$]+),\3,[\w$]+\);/,
         (m, _selected, _requested, _item, options) => m + injectInto(options!),
-        { required: false, noopIsSkip: true }
+        { required: false, noopIsSkip: true, ...(RUNTIME ? { marker: RT.picker } : {}) }
       );
     }
   }
@@ -802,7 +875,20 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
     const catalogAnchor = /function [\w$]+\(([\w$]+),([\w$]+)\)\{let ([\w$]+)=[\w$]+\(\1,\2\),([\w$]+)=\3\?\?[\w$]+\(\1\)(?=[,;])(?=[\s\S]{0,400}ANTHROPIC_CUSTOM_MODEL_OPTION)/;
     const entryPoints = source.match(new RegExp(catalogAnchor.source, 'g'))?.length ?? 0;
     const rows = ALIASES.map(pickerRow).join(',');
-    if (ALIASES.length === 0) {
+    if (RUNTIME) {
+      if (entryPoints !== 1 && !js.includes(RT.catalogPicker)) {
+        log('FAIL', catalogSite, entryPoints === 0
+          ? 'anchor not found'
+          : 'anchor matched ' + entryPoints + ' times (expected 1)');
+      } else {
+        applyOnce(
+          catalogSite,
+          catalogAnchor,
+          (m, _first, _second, _catalog, options) => m + ',_ccpick=' + runtimePickerAppend(RT.catalogPicker, options!),
+          { marker: RT.catalogPicker, required: false },
+        );
+      }
+    } else if (ALIASES.length === 0) {
       log('SKIP', catalogSite, 'no aliases configured');
     } else if (entryPoints !== 1 && !js.includes(catalogMarker)) {
       log('FAIL', catalogSite, entryPoints === 0
@@ -853,10 +939,12 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
       'PATCH 4: Agent tool model description',
       /(describe\(`Optional model override for this agent(?:[^`\\]|\\.)*?)(`)/,
       (_m, body, close) =>
-        body!.includes('Additional custom models')
+        RUNTIME
+          ? body! + '${' + RT.agentModels + claudeRuntimeField('agentModelHint') + '}' + close!
+          : body!.includes('Additional custom models')
           ? body! + close!
           : body! + ' Additional custom models: ' + listing + '.' + close!,
-      { required: false, noopIsSkip: true }
+      { required: false, noopIsSkip: true, ...(RUNTIME ? { marker: RT.agentModels } : {}) }
     );
   }
 
@@ -905,9 +993,9 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
   // call on the model parameter. Most consumers pass no options object; the
   // model-facts record passes explicit flags, as it did before.
   // ---------------------------------------------------------------------------
-  if (Object.keys(CONTEXT_BY_KEY).length) {
-    const MARKER = '/*ccpatch:ctx*/';
-    const table = JSON.stringify(CONTEXT_BY_KEY);
+  if (RUNTIME || Object.keys(CONTEXT_BY_KEY).length) {
+    const MARKER = RUNTIME ? RT.contextWindow : '/*ccpatch:ctx*/';
+    const table = RUNTIME ? claudeRuntimeField('contextWindows') : JSON.stringify(CONTEXT_BY_KEY);
     const snippetFor = (modelParam: string) =>
       MARKER + 'var _ccw=(' + table + ')[String(' + modelParam + '||"").trim().toLowerCase()];if(_ccw!==void 0)return _ccw;';
 
@@ -923,7 +1011,7 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
     // would compact and block as if it were 200,000. The adapter is told that a
     // table model is never clamped. It exists only beside the 2.1.325 wrapper, so
     // it is patched only when the wrapper is, and is then required.
-    const CREDITS_MARKER = '/*ccpatch:ctx-credits*/';
+    const CREDITS_MARKER = RUNTIME ? RT.contextCredits : '/*ccpatch:ctx-credits*/';
     const creditsSnippetFor = (factsParam: string) =>
       CREDITS_MARKER + 'if((' + table + ')[String(' + factsParam + '.model||"").trim().toLowerCase()]!==void 0)return!1;';
     const creditsRefresh = /\/\*ccpatch:ctx-credits\*\/if\(\(\{[^{}]*\}\)\[String\(([\w$]+)\.model\|\|""\)\.trim\(\)\.toLowerCase\(\)\]!==void 0\)return!1;/g;
@@ -940,7 +1028,9 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
       return count === 1 ? adapter : 'credits clamp adapter matched ' + count + ' times (expected 1)';
     };
 
-    if (js.includes(MARKER)) {
+    if (RUNTIME && js.includes(MARKER)) {
+      log('SKIP', 'PATCH 7: per-model context window', 'already patched');
+    } else if (js.includes(MARKER)) {
       // Re-patching an already-patched binary: refresh the baked table in place
       // so a MODEL_CONFIG edit takes effect without a restore first. The name in
       // the snippet already there is the one this binary's resolver declares —
@@ -999,10 +1089,14 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
   // ---------------------------------------------------------------------------
   function patchEffortCapability(
     capability: 'effort' | 'xhigh_effort' | 'max_effort',
-    marker: string,
+    bakedMarker: string,
     name: string,
     anchor: RegExp,
   ): void {
+    const runtimeField = capability === 'effort'
+      ? 'effort'
+      : capability === 'xhigh_effort' ? 'xhighEffort' : 'maxEffort';
+    const marker = RUNTIME ? RT[runtimeField] : bakedMarker;
     const verdicts = Object.fromEntries(
       [...CONFIGURED_CAPABILITY_KEYS].map(key => {
         const effort = EFFORT_BY_KEY[key];
@@ -1016,14 +1110,20 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
       }),
     );
     const hasMarker = js.includes(marker);
-    if (Object.keys(verdicts).length === 0 && !hasMarker) return;
+    if (Object.keys(verdicts).length === 0 && !hasMarker && !RUNTIME) return;
 
     const snippet = (arg: string) =>
       marker
-      + 'var _ccv=Object.assign(Object.create(null),' + JSON.stringify(verdicts)
-      + ')[String(' + arg + '||"").trim().toLowerCase()];'
+      + 'var _ccv=' + (RUNTIME
+        ? claudeRuntimeField(runtimeField)
+        : 'Object.assign(Object.create(null),' + JSON.stringify(verdicts) + ')')
+      + '[String(' + arg + '||"").trim().toLowerCase()];'
       + 'if(_ccv!==void 0)return _ccv;';
 
+    if (RUNTIME && hasMarker) {
+      log('SKIP', name, 'already patched');
+      return;
+    }
     if (hasMarker) {
       const markerPattern = reEsc(marker);
       applyOnce(
@@ -1105,18 +1205,22 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
   // ---------------------------------------------------------------------------
   // PATCH 9 — per-model default effort.
   // ---------------------------------------------------------------------------
-  const DEFAULT_EFFORT_MARKER = '/*ccpatch:default-effort*/';
+  const DEFAULT_EFFORT_MARKER = RUNTIME ? RT.defaultEffort : '/*ccpatch:default-effort*/';
   const defaults = Object.fromEntries(
     Object.entries(EFFORT_BY_KEY).map(([key, effort]) => [key, effort!.defaultLevel]),
   );
-  if (Object.keys(defaults).length || js.includes(DEFAULT_EFFORT_MARKER)) {
+  if (RUNTIME || Object.keys(defaults).length || js.includes(DEFAULT_EFFORT_MARKER)) {
     const snippet = (arg: string) =>
       DEFAULT_EFFORT_MARKER
-      + 'var _cce=Object.assign(Object.create(null),' + JSON.stringify(defaults)
-      + ')[String(' + arg + '||"").trim().toLowerCase()];'
+      + 'var _cce=' + (RUNTIME
+        ? claudeRuntimeField('defaultEffort')
+        : 'Object.assign(Object.create(null),' + JSON.stringify(defaults) + ')')
+      + '[String(' + arg + '||"").trim().toLowerCase()];'
       + 'if(_cce!==void 0)return _cce;';
 
-    if (js.includes(DEFAULT_EFFORT_MARKER)) {
+    if (RUNTIME && js.includes(DEFAULT_EFFORT_MARKER)) {
+      log('SKIP', 'PATCH 9: default effort', 'already patched');
+    } else if (js.includes(DEFAULT_EFFORT_MARKER)) {
       applyOnce(
         'PATCH 9: default effort (refresh)',
         /\/\*ccpatch:default-effort\*\/var _cce=Object\.assign\(Object\.create\(null\),\{[^{}]*\}\)\[String\(([\w$]+)\|\|""\)\.trim\(\)\.toLowerCase\(\)\];if\(_cce!==void 0\)return _cce;/,

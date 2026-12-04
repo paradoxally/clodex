@@ -130,6 +130,12 @@ import {
   type PatchSiteResult,
   type PatchScriptModelConfig,
 } from './patch-transforms.js';
+import {
+  buildClaudeRuntimeFile,
+  getClaudeRuntimePath,
+  writeClaudeRuntimeFile,
+  type ClaudeRuntimeFile,
+} from './claude-runtime.js';
 
 // ── Manifest ────────────────────────────────────────────────────────────────
 
@@ -313,6 +319,40 @@ export function computePatchConfigHash(
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
+/**
+ * The patch config the binary is built from. The binary reads its models from the runtime file
+ * (`claude-runtime.ts`), so its bytes, and therefore this hash input, are the same whatever the
+ * favorites are; only the transform version and local patches make an install stale.
+ */
+const RUNTIME_BINARY_CONFIG: PatchScriptModelConfig = {};
+
+export function computeBinaryPatchConfigHash(localPatchIdentity?: string): string {
+  return computePatchConfigHash(RUNTIME_BINARY_CONFIG, PATCH_TRANSFORMS_VERSION, localPatchIdentity);
+}
+
+/**
+ * Rewrite the runtime file from the saved favorites, aliases and enabled providers. Returns whether
+ * it changed. A patched Claude Code picks the result up at its next start.
+ */
+export function refreshClaudeRuntimeFile(): {
+  changed: boolean;
+  file: ClaudeRuntimeFile;
+  desired: DesiredPatchConfig;
+} {
+  const desired = buildDesiredPatchConfig({ enabledProvidersOnly: true });
+  const file = buildClaudeRuntimeFile(desired.config, desired.metaById);
+  return { changed: writeClaudeRuntimeFile(file), file, desired };
+}
+
+function describeClaudeRuntime(file: ClaudeRuntimeFile): string {
+  const models = file.models.length;
+  const aliases = file.claude.aliases.length;
+  const windows = file.models
+    .filter(model => file.claude.contextWindows[model.id.trim().toLowerCase()] !== undefined).length;
+  return `${models} model${models === 1 ? '' : 's'}, ${aliases} alias${aliases === 1 ? '' : 'es'}, `
+    + `${windows} context window${windows === 1 ? '' : 's'}`;
+}
+
 /** Read favorites + aliases + registry model metadata from disk (no network, no credentials). */
 export interface DesiredPatchConfigOptions {
   /**
@@ -321,6 +361,8 @@ export interface DesiredPatchConfigOptions {
    * surfaces that report what this run is actually using.
    */
   sessionStops?: boolean;
+  /** Leave out favorites whose provider is in the registry but disabled. */
+  enabledProvidersOnly?: boolean;
 }
 
 export function buildDesiredPatchConfig(
@@ -384,6 +426,7 @@ export function buildDesiredPatchConfig(
 
   const projectedFavorites = favorites.filter(favorite => {
     const provider = providerById.get(favorite.providerId);
+    if (options.enabledProvidersOnly && provider && !provider.enabled) return false;
     if (!provider || !isRetainedOpenCodeGoProvider(provider)) return true;
     return projectedModelsByProvider.get(provider.id)?.some(model => model.id === favorite.modelId) ?? false;
   });
@@ -825,7 +868,7 @@ function builtInPatchVerificationFailed(
 
   let verification: ReturnType<typeof applyClodexPatches>;
   try {
-    verification = applyClodexPatches(source, config);
+    verification = applyClodexPatches(source, config, { runtime: true });
   } catch {
     return true;
   }
@@ -1108,7 +1151,7 @@ export async function applyPatch(
     recordProvenance(backup);
     if (plan.backupPath !== backup) recordProvenance(plan.backupPath);
 
-    const builtIn = applyClodexPatches(loaded.source, desired.config);
+    const builtIn = applyClodexPatches(loaded.source, RUNTIME_BINARY_CONFIG, { runtime: true });
     results = builtIn.results;
     const failedEffortPatches = requiredEffortPatchFailures(results);
     if (failedEffortPatches.length > 0) {
@@ -1125,8 +1168,9 @@ export async function applyPatch(
       try {
         builtInProofs = captureBuiltInPatchProofs(
           builtIn.content,
-          desired.config,
+          RUNTIME_BINARY_CONFIG,
           builtIn.results,
+          { runtime: true },
         );
       } catch {
         local = {
@@ -1146,7 +1190,7 @@ export async function applyPatch(
       local.results.some(result => result.status === 'OK')
       && builtInPatchVerificationFailed(
         local.content,
-        desired.config,
+        RUNTIME_BINARY_CONFIG,
         builtIn.results,
         builtInProofs,
       )
@@ -1232,14 +1276,10 @@ export async function applyPatch(
   };
   writePatchManifest(manifest);
 
-  const modelCount = Object.keys(desired.config).length;
-  const aliasCount = Object.values(desired.config)
-    .reduce((n, entry) => n + (entry.alias ? 1 : 0) + (entry.moreAliases?.length ?? 0), 0);
-  const windowCount = Object.values(desired.config).filter(entry => entry.context).length;
   return {
     ok: true,
-    message: `Patched claude ${version}: ${modelCount} model${modelCount === 1 ? '' : 's'}, `
-      + `${aliasCount} alias${aliasCount === 1 ? '' : 'es'}, ${windowCount} context window${windowCount === 1 ? '' : 's'}.`,
+    message: `Patched claude ${version}: ${describeClaudeRuntime(buildClaudeRuntimeFile(desired.config, desired.metaById))}. It reads them from `
+      + `${getClaudeRuntimePath()} at startup, so model changes need a new session, not a re-patch.`,
     detailLines: summarizePatchResults(results),
   };
 }
@@ -1466,17 +1506,26 @@ export async function runPatchCommand(opts: {
     p.log.warn(
       `No context window metadata for ${id} — Claude Code will assume the 200k default. `
       + 'Refresh the provider\'s models, then set a window with '
-      + '`clodex models --context <model=stop> --save`, then re-run `clodex patch`.',
+      + '`clodex models --context <model=stop> --save`, then start a new Claude Code session.',
     );
   }
   reportRejectedModelAliases(desired.rejectedAliasRejections);
 
+  let runtime: ReturnType<typeof refreshClaudeRuntimeFile>;
+  try {
+    runtime = refreshClaudeRuntimeFile();
+  } catch (err) {
+    p.log.error(
+      `Could not write ${getClaudeRuntimePath()}, which a patched Claude Code reads its models from: `
+      + `${err instanceof Error ? err.message : String(err)}`,
+    );
+    return 1;
+  }
+
   const localPatches = inspectLocalPatchSource(
     loadPreferences().localPatchesEnabled === true,
   );
-  const configHash = computePatchConfigHash(
-    desired.config,
-    PATCH_TRANSFORMS_VERSION,
+  const configHash = computeBinaryPatchConfigHash(
     localPatches.enabled ? localPatches.configIdentity : undefined,
   );
   const manifest = readPatchManifest();
@@ -1488,7 +1537,12 @@ export async function runPatchCommand(opts: {
   });
 
   if (state === 'current') {
-    p.log.success(`claude ${version} is already patched with the current model config — nothing to do.`);
+    p.log.success(
+      `claude ${version} is already patched with the current model config — `
+      + (runtime.changed
+        ? `updated its model list (${describeClaudeRuntime(runtime.file)}); start a new Claude Code session to see it.`
+        : 'nothing to do.'),
+    );
     // The reporter's case in #257: the extension updated, the CLI did not, and this is the run
     // that would otherwise say all is well.
     warnOnEditorExtensionDrift(binaryPath, version);
@@ -1529,7 +1583,7 @@ export async function runPatchCommand(opts: {
     // backups for THIS version (and the manifest) whether the live binary is
     // already patched, and seeds the candidate from established pristine bytes
     // rather than from the live binary whenever it is not.
-    const outcome = await applyPatch(binaryPath, version, desired, configHash, {
+    const outcome = await applyPatch(binaryPath, version, runtime.desired, configHash, {
       trace: opts.trace ?? false,
       manifest,
       localPatches,
@@ -1560,6 +1614,16 @@ export async function runPatchCommand(opts: {
  */
 export async function runLaunchPatchCheck(opts: { agentStdout?: boolean; dryRun?: boolean } = {}): Promise<void> {
   try {
+    // A launch is the last chance to catch state saved by an older clodex, or by hand.
+    if (!opts.dryRun) {
+      try {
+        refreshClaudeRuntimeFile();
+      } catch (err) {
+        console.error(pc.dim(
+          `clodex: could not update ${getClaudeRuntimePath()} (${err instanceof Error ? err.message : String(err)})`,
+        ));
+      }
+    }
     const desired = buildDesiredPatchConfig();
     if (Object.keys(desired.config).length === 0) return; // nothing to patch
 
@@ -1578,9 +1642,7 @@ export async function runLaunchPatchCheck(opts: { agentStdout?: boolean; dryRun?
     const localPatches = inspectLocalPatchSource(
       loadPreferences().localPatchesEnabled === true,
     );
-    const configHash = computePatchConfigHash(
-      desired.config,
-      PATCH_TRANSFORMS_VERSION,
+    const configHash = computeBinaryPatchConfigHash(
       localPatches.enabled ? localPatches.configIdentity : undefined,
     );
     const manifest = readPatchManifest();

@@ -46,6 +46,7 @@ import {
   HOOK_BANNER_DELAY_MS,
   PATCH_TRANSFORMS_VERSION,
   PatchApplyError,
+  RUNTIME_PATCH_MARKERS,
   type PatchScriptModelConfig,
 } from '../src/patch-transforms.js';
 import {
@@ -817,7 +818,7 @@ describe('BUILT_IN_PATCH_PROOFS_VERSION', () => {
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: BUILT_IN_PATCH_PROOFS_VERSION, digest }).toEqual({
       version: 1,
-      digest: 'e71a3bcf3b44222f79fc4d6827b5c92b81886fcb69f14d715126081448286785',
+      digest: 'b29750f5b4bc15fd4c79827a6ea43a38b7d5d7fd105ee717fadf31a97453a375',
     });
   });
 });
@@ -835,8 +836,8 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
   //   * comment/formatting/type-only edit -> update the digest below and leave
   //     the version alone (no need to make every install repatch).
   //
-  // Scope caveat: this hashes the transform file and the constants that are
-  // emitted into its child-network patch. patch-transforms.ts also imports
+  // Scope caveat: this hashes the transform file, the constants that are
+  // emitted into its child-network patch, and the runtime reader it emits. patch-transforms.ts also imports
   // `isReservedModelAlias`, so a change reaching the transforms from
   // model-aliases.ts will not trip this guard. That import feeds a `fail()` gate
   // only, so it can turn a patch into a hard PatchApplyError but cannot silently
@@ -849,12 +850,13 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
     const source = [
       '../src/patch-transforms.ts',
       '../src/network-env.ts',
+      '../src/claude-runtime-reader.ts',
     ].map(path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n'))
       .join('\n');
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
-      version: 24,
-      digest: '6acef00201a7edb92dc10f1bd86c1cc9e2dde331d95965fcb58593ceb042287f',
+      version: 25,
+      digest: '09c567a3773c7710b618ee5647bd56af880441ba0dfcbd65c50d0af6d333fc8c',
     });
   });
 });
@@ -2009,12 +2011,12 @@ describe('applyPatch', () => {
       const published = parseBunBlob(readFileSync(binaryPath));
       expect(published.names[published.entryPointId]).toBe('/$bunfs/root/cli');
       // Every chunk got its OWN patch — the enum in one module, the alias resolver in another,
-      // the context and effort tables in a third.
-      expect(published.contents[0]).toContain('"extended"');
-      expect(published.contents[0]).toContain('Additional custom models: extended = Extended (test).');
-      expect(published.contents[2]).toContain('case"extended":return "extended";');
-      expect(published.contents[6]).toContain('/*ccpatch:ctx*/');
-      expect(published.contents[6]).toContain('/*ccpatch:effort*/');
+      // the context and effort lookups in a third.
+      expect(published.contents[0]).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
+      expect(published.contents[0]).toContain(RUNTIME_PATCH_MARKERS.agentModels);
+      expect(published.contents[2]).toContain(RUNTIME_PATCH_MARKERS.aliasResolver);
+      expect(published.contents[6]).toContain(RUNTIME_PATCH_MARKERS.contextWindow);
+      expect(published.contents[6]).toContain(RUNTIME_PATCH_MARKERS.effort);
       // ...and the entry module is still the entry module, not every chunk concatenated into it.
       expect(published.contents[CLAUDE_SPLIT_ENTRY_ID])
         .toBe(CLAUDE_SPLIT_MODULES[CLAUDE_SPLIT_ENTRY_ID]!.contents);
@@ -2037,7 +2039,7 @@ describe('applyPatch', () => {
       ]);
       expect(signedBytes).not.toBeNull();
       const atSigning = parseBunBlob(signedBytes!);
-      expect(atSigning.contents[0]).toContain('"extended"');
+      expect(atSigning.contents[0]).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
       expect(atSigning.contents[CLAUDE_SPLIT_ENTRY_ID])
         .toBe(CLAUDE_SPLIT_MODULES[CLAUDE_SPLIT_ENTRY_ID]!.contents);
     } finally {
@@ -2132,8 +2134,8 @@ describe('applyPatch', () => {
       expect(published.readBigUInt64LE(ELF_STAND_IN_OFFSET))
         .toBe(pristine.readBigUInt64LE(ELF_STAND_IN_OFFSET));
       // The patch itself still landed, so this is not passing on a binary nothing was done to.
-      expect(parseBunBlob(published).contents[0]).toContain('"extended"');
-      expect(parseBunBlob(published).contents[6]).toContain('/*ccpatch:ctx*/');
+      expect(parseBunBlob(published).contents[0]).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
+      expect(parseBunBlob(published).contents[6]).toContain(RUNTIME_PATCH_MARKERS.contextWindow);
     } finally {
       Object.defineProperty(process, 'platform', platform);
       if (previousAppHome === undefined) delete process.env.CLODEX_HOME;
@@ -2211,8 +2213,8 @@ describe('applyPatch', () => {
       expect(published.readBigUInt64LE(ELF_STAND_IN_OFFSET))
         .toBe(pristine.readBigUInt64LE(ELF_STAND_IN_OFFSET));
       // Went through the fallback, and the patch landed in the one module tweakcc names.
-      expect(parseBunBlob(published).contents[0]).toContain('"extended"');
-      expect(parseBunBlob(published).contents[0]).toContain('/*ccpatch:ctx*/');
+      expect(parseBunBlob(published).contents[0]).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
+      expect(parseBunBlob(published).contents[0]).toContain(RUNTIME_PATCH_MARKERS.contextWindow);
     } finally {
       Object.defineProperty(process, 'platform', platform);
       if (previousAppHome === undefined) delete process.env.CLODEX_HOME;

@@ -8,6 +8,7 @@ import {
   withRegistryWriteLock,
   withRegistryWriteLockSync,
 } from './registry/lock.js';
+import { notifyClodexStateSaved } from './state-saved.js';
 
 function readJsonFile(path: string): UserPreferences | null {
   try {
@@ -43,12 +44,14 @@ function writeConfig(config: UserPreferences): void {
 
 function updateConfig<T>(mutate: (config: UserPreferences) => T): T {
   const configPath = getConfigPath();
-  return withRegistryWriteLockSync(() => {
+  const result = withRegistryWriteLockSync(() => {
     const config = readJsonFile(configPath) ?? {};
     const result = mutate(config);
     writeConfig(config);
     return result;
   }, { lockPath: `${configPath}.lock` });
+  notifyClodexStateSaved();
+  return result;
 }
 
 interface AsyncConfigUpdate<T> {

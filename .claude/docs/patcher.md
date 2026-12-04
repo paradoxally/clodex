@@ -6,7 +6,8 @@
 
 `src/patcher.ts` + `src/patch-transforms.ts` + `src/built-in-patch-proofs.ts` +
 `src/local-patches.ts` + `src/patch-backup.ts` + `src/bun-module-table.ts` + `src/bun-bundle.ts` +
-`src/npm-shim.ts` + `src/claude-native-placeholder.ts`.
+`src/npm-shim.ts` + `src/claude-native-placeholder.ts` + `src/claude-runtime-reader.ts` +
+`src/claude-runtime.ts` + `src/state-saved.ts`.
 
 `clodex patch` uses tweakcc's programmatic API — an exact-pinned, declared runtime dependency
 (externalized in `tsup.config.ts`; it brings `node-lief` for native repacking and `ink`/`react` for
@@ -37,9 +38,45 @@ For a failing fresh install, run `cd node_modules/tweakcc && node --input-type=m
 if that throws `Cannot find module 'node-gyp-build'`, re-add `node-gyp-build` as an exact-pinned
 direct dependency. Recheck the loader and lock graph on every tweakcc bump too.
 
-The built-ins bake favorites + aliases into the binary: model validation, `/model` listing, alias
-resolution, context windows via a `/*ccpatch:ctx*/`-marked map, per-model effort
-capabilities/defaults, and child-command network isolation.
+`clodex patch` runs the built-ins in **runtime mode** (`applyClodexPatches(source, {}, { runtime:
+true })`): every model-carrying site — the Agent tool enum and description, the known-alias list,
+the alias resolver, both `/model` builders (PATCH 5 legacy, PATCH 11 served catalog), context
+windows and the credits-clamp exemption, and the four effort sites — reads a table from
+`<clodex home>/claude-runtime.json` instead of carrying a literal. Child-command network isolation
+and the hook-banner sites are unchanged. Consequences that are easy to break:
+
+- **The patched bytes do not depend on favorites.** The manifest hash is
+  `computeBinaryPatchConfigHash()` — the empty config plus `PATCH_TRANSFORMS_VERSION` and the
+  local-patch identity — so favorites, aliases, enabled providers, windows and effort never make an
+  install `stale-config`. Feeding the favorites back into that hash brings back a re-patch on every
+  favorite change.
+- **The reader is one inline expression (`CLAUDE_RUNTIME_EXPRESSION`)** copied into each site,
+  because the sites live in modules whose evaluation order nothing controls. The first copy to run
+  reads the file synchronously and caches the tables on `globalThis.__clodexClaudeRuntime`, so a
+  process reads it once. It loads `fs`/`os` through `process.getBuiltinModule` (Bun has it), falling
+  back to `require`. It never throws: a missing, unreadable or non-JSON file, another
+  `schemaVersion`, or any malformed table yields empty tables, which leaves Claude Code with only its
+  own models. Validation is all-or-nothing so the picker never lists a model the Agent tool or the
+  resolver then refuses. Its maps have no prototype, because `constructor` is a model name too.
+- **Runtime markers keep the `/*ccpatch:` prefix** (`/*ccpatch:rt-…*/`, `RUNTIME_PATCH_MARKERS`).
+  `patch-backup.ts` recognizes a patched binary by that prefix and `local-patches.ts` reserves it;
+  a new prefix would let a patched binary pass as pristine.
+- **The writer (`claude-runtime.ts`) mirrors the baked derivation** key for key, and
+  `tests/claude-runtime.test.ts` executes a runtime-patched and a baked fixture side by side to
+  prove it. Where the baked transforms reject a whole config, the writer drops only the bad value.
+  The file is written by rename, and only when its bytes change. Its `models[]` describes each model
+  for other tools; only `claude` is read by the binary.
+- **Every save refreshes it.** `config.ts`, `registry/io.ts` and `registry/models-dev.ts` call
+  `notifyClodexStateSaved()`; the CLI registers `refreshClaudeRuntimeFile` as the listener (not under
+  `--dry-run`). The writers cannot import the patcher themselves — it sits above them in the import
+  graph. `clodex patch` and the launch check refresh it too. Only enabled providers' favorites go in
+  (`buildDesiredPatchConfig({ enabledProvidersOnly: true })`); a favorite whose provider is missing
+  from the registry stays, as it always has.
+- **Baked mode still exists** (`applyClodexPatches(source, config)`), reached only by tests, so
+  upstream transform changes merge without conflict. Its literals are what the runtime tables are
+  checked against. The per-format probes run runtime mode (`PROBE_PATCH_OPTIONS` in
+  `scripts/probe-patch-sites.mjs`), because that is what ships; runtime PATCH 6 has its own anchor
+  (the nearest `switch(<name>){` before `case"best"`) and is required even with no aliases.
 
 ## The bundle is many modules (`bun-bundle.ts`)
 

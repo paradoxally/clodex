@@ -18,8 +18,9 @@ import {
   checkPatchSites,
   EXPECTED_PATCH_SITES,
   PROBE_PATCH_CONFIG,
+  PROBE_PATCH_OPTIONS,
 } from '../scripts/probe-patch-sites.mjs';
-import { applyClodexPatches } from '../src/patch-transforms.js';
+import { applyClodexPatches, RUNTIME_PATCH_MARKERS } from '../src/patch-transforms.js';
 import { CLAUDE_FIXTURE } from './fixtures/claude-bundle.js';
 import { checkClaudeCodeCompactPromptMarkers } from '../src/claude-code-compact-prompt.js';
 
@@ -52,11 +53,11 @@ describe('the canary probe against a healthy bundle', () => {
     // patch surviving a PE/ELF/Mach-O round trip — unproven by the probe's byte-for-byte readback.
     expect(patchedSource).not.toBeNull();
     expect(patchedSource!.length).toBeGreaterThan(CLAUDE_FIXTURE.length);
-    expect(patchedSource).toContain('clodexprobecanary');
+    expect(patchedSource).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
   });
 
   it('agrees with applyClodexPatches called directly, so it adds no interpretation of its own', () => {
-    const direct = applyClodexPatches(CLAUDE_FIXTURE, PROBE_PATCH_CONFIG);
+    const direct = applyClodexPatches(CLAUDE_FIXTURE, PROBE_PATCH_CONFIG, PROBE_PATCH_OPTIONS);
 
     expect(checkPatchSites(CLAUDE_FIXTURE).patchedSource).toBe(direct.content);
   });
@@ -117,9 +118,10 @@ describe('the canary probe against a bundle whose anchors drifted', () => {
     // at something it should not be, or a config that stopped activating a site. It exercises the
     // three name-level rules at once: a SKIP, the `(refresh)` variants the probe does not expect,
     // and the plain names that then go unattempted.
+    // Baked mode on both sides: its re-run reports the `(refresh)` names the probe must flag.
     const alreadyPatched = applyClodexPatches(CLAUDE_FIXTURE, PROBE_PATCH_CONFIG).content;
 
-    const { failures, summary } = checkPatchSites(alreadyPatched);
+    const { failures, summary } = checkPatchSites(alreadyPatched, {});
 
     expect(summary.skipped).toBe(EXPECTED_PATCH_SITES.length);
     // Ordered: the cause first, its consequences after. An operator reads line one.
