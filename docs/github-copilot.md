@@ -18,7 +18,9 @@ clodex has no Copilot sign-in of its own yet. It reuses the login OpenCode alrea
 
    This reads OpenCode's database (`$XDG_DATA_HOME/opencode/opencode.db`, by default
    `~/.local/share/opencode/opencode.db`) read-only, stores the token in clodex's credential store
-   and lists the seat's Claude models. Reading the database needs Node.js 22.13 or later.
+   and lists the seat's Claude models. For a GitHub Enterprise login it also records the enterprise
+   domain; clodex then sends the token only to `api.githubcopilot.com`, its `*.githubcopilot.com`
+   plan hosts, or exactly `copilot-api.<that domain>`. Reading the database needs Node.js 22.13 or later.
 
    If Copilot later rejects the saved token (HTTP 401), clodex reads OpenCode's login again; when
    OpenCode holds a different token for the same Copilot address, clodex saves it, resends the

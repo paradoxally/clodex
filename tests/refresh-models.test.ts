@@ -1266,4 +1266,29 @@ describe('refreshProviderModels for GitHub Copilot', () => {
     expect(key).toBe('copilot-token');
     expect(url).toBe('https://api.githubcopilot.com');
   });
+
+  it('checks a Copilot enterprise address against the domain the login belongs to', async () => {
+    const registry: ProviderRegistry = {
+      schemaVersion: 1,
+      providers: [{
+        id: 'github-copilot',
+        templateId: 'github-copilot',
+        name: 'GitHub Copilot',
+        enabled: true,
+        authRef: 'keyring:provider:github-copilot',
+        authType: 'api',
+        api: { npm: '@ai-sdk/anthropic', url: 'https://api.githubcopilot.com', enterpriseDomain: 'acme.ghe.com' },
+        addedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    };
+    vi.mocked(loadRegistryStrict).mockReturnValue(registry);
+    vi.mocked(fetchTemplateModels).mockResolvedValue({
+      baseUrl: 'https://api.githubcopilot.com',
+      models: [{ id: 'claude-haiku-5.5', name: 'Claude Haiku 5.5', upstreamModelId: 'claude-haiku-5.5', modelFormat: 'anthropic' }],
+    });
+
+    await refreshProviderModels('github-copilot', 'copilot-token', registry);
+
+    expect(vi.mocked(fetchTemplateModels).mock.calls[0]![4]).toEqual({ enterpriseDomain: 'acme.ghe.com' });
+  });
 });

@@ -15,6 +15,8 @@ import {
 } from '../src/github-copilot-opencode.js';
 import { parseProvidersArgs } from '../src/providers-command.js';
 import { addProviderFromTemplate } from '../src/registry/add-template.js';
+import { cachedModelToLocal } from '../src/registry/materialize.js';
+import type { RegistryProvider } from '../src/registry/types.js';
 
 vi.mock('../src/registry/add-template.js', () => ({
   addProviderFromTemplate: vi.fn(async () => ({ added: true, modelCount: 5 })),
@@ -86,7 +88,7 @@ describe('GitHub Copilot discovery', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('lists the Claude models with a bearer token and the Copilot API version', async () => {
-    const result = await fetchTemplateModels(template, TOKEN, 'https://copilot-api.acme.ghe.com');
+    const result = await fetchTemplateModels(template, TOKEN, 'https://copilot-api.acme.ghe.com', undefined, { enterpriseDomain: 'acme.ghe.com' });
     expect(result.error).toBeUndefined();
     expect(result.models).toHaveLength(6);
     const [url, init] = vi.mocked(fetch).mock.calls[0]!;
@@ -99,9 +101,15 @@ describe('GitHub Copilot discovery', () => {
   });
 
   it('never sends the token to an address that is not Copilot', async () => {
-    const result = await fetchTemplateModels(template, TOKEN, 'https://evil.example');
-    expect(result.models).toEqual([]);
-    expect(result.error).toContain('does not accept the API base URL');
+    for (const [url, enterpriseDomain] of [
+      ['https://evil.example', 'acme.ghe.com'],
+      ['https://copilot-api.acme.ghe.com', undefined],
+      ['https://copilot-api.evil.example', 'acme.ghe.com'],
+    ] as const) {
+      const result = await fetchTemplateModels(template, TOKEN, url, undefined, { enterpriseDomain });
+      expect(result.models).toEqual([]);
+      expect(result.error).toContain('does not accept the API base URL');
+    }
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -133,12 +141,13 @@ describe('OpenCode login import', () => {
   it('reads the active Copilot login and its enterprise endpoint', async () => {
     const path = writeDb([
       { id: 'a', integration: 'github-copilot', value: credential('gho_OLD', {}), active: 0, updated: 9 },
-      { id: 'b', integration: 'github-copilot', value: credential(TOKEN, { apiEndpoint: 'https://copilot-api.acme.ghe.com/' }), active: 1, updated: 1 },
+      { id: 'b', integration: 'github-copilot', value: credential(TOKEN, { enterpriseUrl: 'acme.ghe.com', apiEndpoint: 'https://copilot-api.acme.ghe.com/' }), active: 1, updated: 1 },
       { id: 'c', integration: 'mcp_x', value: credential('other', {}), active: 1, updated: 99 },
     ]);
     await expect(readOpenCodeCopilotLogin(path)).resolves.toEqual({
       token: TOKEN,
       baseUrl: 'https://copilot-api.acme.ghe.com',
+      enterpriseDomain: 'acme.ghe.com',
     });
   });
 
@@ -173,6 +182,8 @@ describe('OpenCode login import', () => {
   it('refuses a login pointed elsewhere, or without a token, and never echoes the token', () => {
     const errors = [
       () => parseOpenCodeCopilotCredential(credential(TOKEN, { apiEndpoint: 'https://evil.example' })),
+      () => parseOpenCodeCopilotCredential(credential(TOKEN, { apiEndpoint: 'https://copilot-api.acme.ghe.com' })),
+      () => parseOpenCodeCopilotCredential(credential(TOKEN, { enterpriseUrl: 'acme.ghe.com', apiEndpoint: 'https://copilot-api.evil.example' })),
       () => parseOpenCodeCopilotCredential(credential('', {})),
       () => parseOpenCodeCopilotCredential(credential(`${TOKEN}\n`, { apiEndpoint: 'http://api.githubcopilot.com' })),
       () => parseOpenCodeCopilotCredential(`{"refresh":"${TOKEN}"`),
@@ -190,13 +201,13 @@ describe('OpenCode login import', () => {
   });
 
   it('saves the login as the GitHub Copilot provider, replacing an earlier import', async () => {
-    const path = writeDb([{ id: 'b', integration: 'github-copilot', value: credential(TOKEN, { apiEndpoint: 'https://copilot-api.acme.ghe.com' }), active: 1, updated: 1 }]);
+    const path = writeDb([{ id: 'b', integration: 'github-copilot', value: credential(TOKEN, { enterpriseUrl: 'acme.ghe.com', apiEndpoint: 'https://copilot-api.acme.ghe.com' }), active: 1, updated: 1 }]);
     const result = await importGitHubCopilotFromOpenCode(path);
     expect(result.baseUrl).toBe('https://copilot-api.acme.ghe.com');
     expect(addProviderFromTemplate).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'github-copilot' }),
       TOKEN,
-      { replaceExisting: true, baseUrl: 'https://copilot-api.acme.ghe.com' },
+      { replaceExisting: true, baseUrl: 'https://copilot-api.acme.ghe.com', enterpriseDomain: 'acme.ghe.com' },
     );
   });
 
@@ -258,5 +269,28 @@ describe('refreshing a rejected Copilot token from OpenCode', () => {
     await expect(refresher()).resolves.toBe('gho_NOW');
     expect(gitHubCopilotTokenRefresher({ ...copilot, authRef: undefined })).toBeUndefined();
     expect(gitHubCopilotTokenRefresher({ ...copilot, providerId: 'opencode-go', baseUrl: 'https://opencode.ai/zen/go' })).toBeUndefined();
+  });
+});
+
+describe('building Copilot routes from the registry', () => {
+  const model = parseGitHubCopilotModels(catalog()).find(m => m.id === 'claude-haiku-5.5')!;
+  const provider = (url: string, enterpriseDomain?: string): RegistryProvider => ({
+    id: 'github-copilot',
+    templateId: 'github-copilot',
+    name: 'GitHub Copilot',
+    enabled: true,
+    authRef: 'keyring:provider:github-copilot',
+    authType: 'api',
+    api: { npm: '@ai-sdk/anthropic', url, ...(enterpriseDomain ? { enterpriseDomain } : {}) },
+    addedAt: '2026-12-04T00:00:00.000Z',
+  });
+
+  it('builds a route only for an address the stored login may reach', () => {
+    expect(cachedModelToLocal({ ...model, apiUrl: 'https://copilot-api.acme.ghe.com' }, provider('https://copilot-api.acme.ghe.com', 'acme.ghe.com'))?.baseUrl)
+      .toBe('https://copilot-api.acme.ghe.com');
+    expect(cachedModelToLocal({ ...model, apiUrl: 'https://api.githubcopilot.com' }, provider('https://api.githubcopilot.com'))?.baseUrl)
+      .toBe('https://api.githubcopilot.com');
+    expect(cachedModelToLocal({ ...model, apiUrl: 'https://copilot-api.evil.example' }, provider('https://copilot-api.acme.ghe.com', 'acme.ghe.com'))).toBeNull();
+    expect(cachedModelToLocal({ ...model, apiUrl: 'https://copilot-api.acme.ghe.com' }, provider('https://copilot-api.acme.ghe.com'))).toBeNull();
   });
 });

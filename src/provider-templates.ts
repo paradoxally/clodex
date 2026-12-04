@@ -30,6 +30,11 @@ export type ProviderStaticModelPolicy = 'overlay' | 'allowlist';
 export type ProviderTemplateModel = Pick<CachedModel, 'id' | 'name'>
   & Partial<Omit<CachedModel, 'id' | 'name'>>;
 
+/** What a template's destination check may know beyond the URL. */
+export interface TemplateDestinationContext {
+  enterpriseDomain?: string;
+}
+
 export interface ProviderTemplate {
   id: string;
   name: string;
@@ -71,7 +76,7 @@ export interface ProviderTemplate {
    * Base URLs this provider's credential may be sent to. Checked before discovery puts the
    * credential on the wire, so a hand-edited or imported address cannot redirect it.
    */
-  allowsBaseUrl?: (baseUrl: string) => boolean;
+  allowsBaseUrl?: (baseUrl: string, destination: TemplateDestinationContext) => boolean;
   supported: boolean;
   addable?: boolean;
   hidden?: boolean;
@@ -266,7 +271,7 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
       'X-GitHub-Api-Version': GITHUB_COPILOT_API_VERSION,
     }),
     parseModels: parseGitHubCopilotModels,
-    allowsBaseUrl: isGitHubCopilotBaseUrl,
+    allowsBaseUrl: (baseUrl, { enterpriseDomain }) => isGitHubCopilotBaseUrl(baseUrl, enterpriseDomain),
     preserveModelPricing: true,
     // Signed in only by importing OpenCode's Copilot login (`providers auth github-copilot
     // --from-opencode`); there is no key to paste.

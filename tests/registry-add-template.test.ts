@@ -183,6 +183,22 @@ describe('registry/add-template', () => {
     vi.restoreAllMocks();
   });
 
+  it('checks and stores the GitHub Enterprise domain a Copilot login belongs to', async () => {
+    const res = await addProviderFromTemplate(dummyTemplate, 'live-key', {
+      baseUrl: 'https://copilot-api.acme.ghe.com',
+      enterpriseDomain: 'acme.ghe.com',
+    });
+    expect(res.added).toBe(true);
+    expect(fetchTemplate.fetchTemplateModels).toHaveBeenCalledWith(
+      dummyTemplate,
+      'live-key',
+      'https://copilot-api.acme.ghe.com',
+      undefined,
+      { enterpriseDomain: 'acme.ghe.com' },
+    );
+    expect(registryState.providers[0]!.api.enterpriseDomain).toBe('acme.ghe.com');
+  });
+
   it('fails if template is not supported', async () => {
     const tpl = {
       ...dummyTemplate,

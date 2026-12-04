@@ -27,32 +27,43 @@ function isRecord(value: unknown): value is Body {
 }
 
 /**
- * Hosts a Copilot credential may be sent to: the public API and its plan subdomains, and the
- * `copilot-api.<domain>` host a GitHub Enterprise seat uses (OpenCode derives that host the same
- * way). HTTPS only.
+ * The bare GitHub Enterprise domain a Copilot login belongs to (`acme.ghe.com`), or undefined when
+ * the value is not a plain hostname. OpenCode stores it with or without a scheme.
  */
-export function isGitHubCopilotBaseUrl(url: string): boolean {
+export function normalizeGitHubEnterpriseDomain(value: string | undefined): string | undefined {
+  const domain = value?.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  return domain && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain) ? domain : undefined;
+}
+
+/**
+ * Hosts a Copilot credential may be sent to: the public API and its plan subdomains, and — only
+ * for a login made against a GitHub Enterprise domain — exactly `copilot-api.<that domain>`, the
+ * host OpenCode derives for it. HTTPS only. Any other `copilot-api.*` host is refused, so a
+ * lookalike address in a hand-edited registry or OpenCode record cannot receive the token.
+ */
+export function isGitHubCopilotBaseUrl(url: string, enterpriseDomain?: string): boolean {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     return false;
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return false;
   const host = parsed.hostname.toLowerCase();
-  return host === 'api.githubcopilot.com'
-    || host.endsWith('.githubcopilot.com')
-    || /^copilot-api\.[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host);
+  if (host === 'api.githubcopilot.com' || host.endsWith('.githubcopilot.com')) return true;
+  const domain = normalizeGitHubEnterpriseDomain(enterpriseDomain);
+  return domain !== undefined && host === `copilot-api.${domain}`;
 }
 
+/** Copilot handling follows the provider id, or a public Copilot host for a custom provider. */
 export function isGitHubCopilotUpstream(upstream: { providerId?: string; baseUrl?: string }): boolean {
   if (upstream.providerId === GITHUB_COPILOT_PROVIDER_ID) return true;
   return typeof upstream.baseUrl === 'string' && isGitHubCopilotBaseUrl(upstream.baseUrl);
 }
 
-/** The base URL OpenCode uses for a Copilot login: its stored endpoint, else one derived from the enterprise domain. */
+/** The base URL OpenCode derives for a Copilot login from its enterprise domain, if it has one. */
 export function gitHubCopilotBaseUrlFor(enterpriseDomain: string | undefined): string {
-  const domain = enterpriseDomain?.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const domain = normalizeGitHubEnterpriseDomain(enterpriseDomain);
   return domain ? `https://copilot-api.${domain}` : GITHUB_COPILOT_DEFAULT_BASE_URL;
 }
 

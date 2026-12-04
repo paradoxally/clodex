@@ -98,7 +98,7 @@ function filterAnonymousFreeModels<T extends { cost?: { input: number; output: n
 export async function addProviderFromTemplate(
   template: ProviderTemplate,
   apiKey: string,
-  opts?: { replaceExisting?: boolean; baseUrl?: string },
+  opts?: { replaceExisting?: boolean; baseUrl?: string; enterpriseDomain?: string },
 ): Promise<AddTemplateResult> {
   const packageError = await probeTemplatePackage(template);
   if (packageError) {
@@ -141,7 +141,9 @@ export async function addProviderFromTemplate(
     }
   }
 
-  const fetched = await fetchTemplateModels(template, trimmedKey, opts?.baseUrl);
+  const fetched = opts?.enterpriseDomain
+    ? await fetchTemplateModels(template, trimmedKey, opts.baseUrl, undefined, { enterpriseDomain: opts.enterpriseDomain })
+    : await fetchTemplateModels(template, trimmedKey, opts?.baseUrl);
   if (fetched.error || fetched.models.length === 0) {
     return {
       added: false,
@@ -232,6 +234,7 @@ export async function addProviderFromTemplate(
           api: {
             npm: template.npm,
             url: fetched.baseUrl,
+            ...(opts?.enterpriseDomain ? { enterpriseDomain: opts.enterpriseDomain } : {}),
           },
           addedAt: existing?.addedAt ?? now,
           refreshedAt: now,

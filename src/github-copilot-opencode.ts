@@ -17,11 +17,14 @@ import {
   gitHubCopilotBaseUrlFor,
   isGitHubCopilotBaseUrl,
   isGitHubCopilotUpstream,
+  normalizeGitHubEnterpriseDomain,
 } from './github-copilot.js';
 
 export interface OpenCodeCopilotLogin {
   token: string;
   baseUrl: string;
+  /** The GitHub Enterprise domain the login was made against, when it was. */
+  enterpriseDomain?: string;
 }
 
 /** OpenCode's data directory follows XDG on every platform, macOS included. */
@@ -51,12 +54,14 @@ export function parseOpenCodeCopilotCredential(value: string): OpenCodeCopilotLo
   }
   const metadata = isRecord(parsed.metadata) ? parsed.metadata : {};
   const stored = typeof metadata.apiEndpoint === 'string' ? metadata.apiEndpoint.trim().replace(/\/+$/, '') : '';
-  const enterprise = typeof metadata.enterpriseUrl === 'string' ? metadata.enterpriseUrl : undefined;
-  const baseUrl = stored || gitHubCopilotBaseUrlFor(enterprise);
-  if (!isGitHubCopilotBaseUrl(baseUrl)) {
-    throw new Error(`OpenCode's GitHub Copilot login points at ${JSON.stringify(baseUrl)}, which is not a GitHub Copilot API address.`);
+  const enterpriseDomain = normalizeGitHubEnterpriseDomain(
+    typeof metadata.enterpriseUrl === 'string' ? metadata.enterpriseUrl : undefined,
+  );
+  const baseUrl = stored || gitHubCopilotBaseUrlFor(enterpriseDomain);
+  if (!isGitHubCopilotBaseUrl(baseUrl, enterpriseDomain)) {
+    throw new Error(`OpenCode's GitHub Copilot login points at ${JSON.stringify(baseUrl)}, which is not the GitHub Copilot API address for ${enterpriseDomain ?? 'github.com'}.`);
   }
-  return { token, baseUrl };
+  return { token, baseUrl, ...(enterpriseDomain ? { enterpriseDomain } : {}) };
 }
 
 export async function readOpenCodeCopilotLogin(dbPath: string = openCodeDatabasePath()): Promise<OpenCodeCopilotLogin> {
@@ -99,6 +104,7 @@ export async function importGitHubCopilotFromOpenCode(
   const result = await addProviderFromTemplate(template, login.token, {
     replaceExisting: true,
     baseUrl: login.baseUrl,
+    ...(login.enterpriseDomain ? { enterpriseDomain: login.enterpriseDomain } : {}),
   });
   return { ...result, baseUrl: login.baseUrl };
 }

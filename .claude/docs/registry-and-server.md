@@ -64,8 +64,10 @@ Provider templates can declare reusable controls for non-default behavior:
   endpoint that is not an OpenAI-style list, with its own auth headers, and refuse a base URL it
   does not own. `allowsBaseUrl` is checked in `fetchTemplateModels` before the request, so it
   covers `providers add` and `refresh-models` only; inference sends the credential to the stored
-  `api.url` without re-checking it. For `github-copilot` it admits `*.githubcopilot.com` and any
-  `copilot-api.<domain>` (a GitHub Enterprise Server domain can be anything), over HTTPS.
+  `api.url` without re-checking it. For `github-copilot` it admits `*.githubcopilot.com`, and a
+  `copilot-api.*` host only when it is exactly `copilot-api.<api.enterpriseDomain>` — the GitHub
+  Enterprise domain the OpenCode login was made against, stored at import. Materialization applies
+  the same check, so a Copilot route whose cached address fails it is never built.
 - **`staticModelPolicy` / `preserveModelPricing`** let a template restrict live discovery to its
   committed allowlist and retain provider-supplied prices. Read pricing preservation through
   `providerPreservesModelPricing()`, which falls back to the template when persisted state predates

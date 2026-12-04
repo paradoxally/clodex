@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  normalizeGitHubEnterpriseDomain,
   GITHUB_COPILOT_LOGIN_HINT,
   withGitHubCopilotLoginHint,
   carriesWebSearchTool,
@@ -57,13 +58,20 @@ function claudeCodeBody(): Record<string, unknown> {
 }
 
 describe('isGitHubCopilotBaseUrl', () => {
-  it('accepts the public API, its plan hosts and an enterprise copilot-api host', () => {
-    for (const url of [
-      'https://api.githubcopilot.com',
-      'https://api.business.githubcopilot.com/',
-      'https://copilot-api.creditoagricola.ghe.com',
-      'https://copilot-api.github.example.com',
-    ]) expect(isGitHubCopilotBaseUrl(url), url).toBe(true);
+  it('accepts the public API, its plan hosts, and the copilot-api host of the login\'s own enterprise domain', () => {
+    for (const url of ['https://api.githubcopilot.com', 'https://api.business.githubcopilot.com/']) {
+      expect(isGitHubCopilotBaseUrl(url), url).toBe(true);
+    }
+    expect(isGitHubCopilotBaseUrl('https://copilot-api.creditoagricola.ghe.com', 'creditoagricola.ghe.com')).toBe(true);
+    expect(isGitHubCopilotBaseUrl('https://copilot-api.github.example.com/', 'https://github.example.com/')).toBe(true);
+  });
+
+  it('refuses a copilot-api host that is not exactly the enterprise domain\'s', () => {
+    expect(isGitHubCopilotBaseUrl('https://copilot-api.acme.ghe.com')).toBe(false);
+    expect(isGitHubCopilotBaseUrl('https://copilot-api.evil.example', 'acme.ghe.com')).toBe(false);
+    expect(isGitHubCopilotBaseUrl('https://copilot-api.acme.ghe.com.evil.example', 'acme.ghe.com')).toBe(false);
+    expect(isGitHubCopilotBaseUrl('https://copilot-api.acme.ghe.com:8443', 'acme.ghe.com')).toBe(false);
+    expect(isGitHubCopilotBaseUrl('https://copilot-api.acme.ghe.com', 'acme.ghe.com/evil')).toBe(false);
   });
 
   it('refuses any other host, plain HTTP and embedded credentials', () => {
@@ -75,14 +83,23 @@ describe('isGitHubCopilotBaseUrl', () => {
       'https://api.anthropic.com',
       'https://user:pw@api.githubcopilot.com',
       'not a url',
-    ]) expect(isGitHubCopilotBaseUrl(url), url).toBe(false);
+    ]) expect(isGitHubCopilotBaseUrl(url, 'acme.ghe.com'), url).toBe(false);
   });
 
-  it('recognizes a Copilot upstream by provider id or by address', () => {
+  it('recognizes a Copilot upstream by provider id or by public Copilot address', () => {
     expect(isGitHubCopilotUpstream({ providerId: 'github-copilot', baseUrl: 'https://x.example' })).toBe(true);
     expect(isGitHubCopilotUpstream({ providerId: 'custom', baseUrl: 'https://api.githubcopilot.com' })).toBe(true);
+    expect(isGitHubCopilotUpstream({ providerId: 'custom', baseUrl: 'https://copilot-api.acme.ghe.com' })).toBe(false);
     expect(isGitHubCopilotUpstream(GO)).toBe(false);
     expect(isGitHubCopilotUpstream(ANTHROPIC)).toBe(false);
+  });
+
+  it('takes an enterprise domain only as a plain hostname', () => {
+    expect(normalizeGitHubEnterpriseDomain('https://Acme.GHE.com/')).toBe('acme.ghe.com');
+    expect(normalizeGitHubEnterpriseDomain('acme.ghe.com/evil')).toBeUndefined();
+    expect(normalizeGitHubEnterpriseDomain('acme.ghe.com@evil.example')).toBeUndefined();
+    expect(normalizeGitHubEnterpriseDomain('localhost')).toBeUndefined();
+    expect(normalizeGitHubEnterpriseDomain(undefined)).toBeUndefined();
   });
 
   it('derives the base URL the way OpenCode does', () => {

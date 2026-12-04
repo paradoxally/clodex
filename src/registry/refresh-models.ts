@@ -175,7 +175,10 @@ async function refreshApiListProvider(
     };
   }
 
-  const fetched = await fetchTemplateModels(template, apiKey, safeBaseUrl);
+  const enterpriseDomain = provider.api.enterpriseDomain;
+  const fetched = enterpriseDomain
+    ? await fetchTemplateModels(template, apiKey, safeBaseUrl, undefined, { enterpriseDomain })
+    : await fetchTemplateModels(template, apiKey, safeBaseUrl);
   if (fetched.error || fetched.models.length === 0) {
     return { models: [], error: fetched.error ?? 'No models returned.' };
   }

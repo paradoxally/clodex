@@ -359,7 +359,7 @@ describe('a stale Copilot login', () => {
       value text NOT NULL, connector_id text, method_id text, active integer,
       time_created integer NOT NULL, time_updated integer NOT NULL); DELETE FROM credential`);
     db.prepare('INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, 1, 0, 0)')
-      .run('c', 'github-copilot', 'l', JSON.stringify({ refresh: token, metadata: { apiEndpoint: BASE } }));
+      .run('c', 'github-copilot', 'l', JSON.stringify({ refresh: token, metadata: { enterpriseUrl: 'acme.ghe.com', apiEndpoint: BASE } }));
     db.close();
   }
 

@@ -5,7 +5,7 @@ import { OPENCODE_GO_PROVIDER_ID } from '../data/opencode-go-models.js';
 import { openAiPricingMetadata } from '../data/openai-oauth-models.js';
 import { deriveBrand } from '../models.js';
 import { lookupKnownContextWindow } from '../context-window.js';
-import type { ProviderTemplate } from '../provider-templates.js';
+import type { ProviderTemplate, TemplateDestinationContext } from '../provider-templates.js';
 import { normalizeGoogleDisplayName, normalizeGoogleModelId } from './google-model-id.js';
 import type { CachedModel } from './types.js';
 import { openCodeGoPinnedApiUrl } from './resolve-template.js';
@@ -281,6 +281,7 @@ export async function fetchTemplateModels(
   apiKey: string,
   baseUrlOverride?: string,
   extraHeaders?: Record<string, string>,
+  destination: TemplateDestinationContext = {},
 ): Promise<FetchTemplateModelsResult> {
   const trimmedOverride = baseUrlOverride?.trim();
   const baseUrl = (trimmedOverride || template.defaultBaseUrl)?.replace(/\/$/, '');
@@ -320,7 +321,7 @@ export async function fetchTemplateModels(
     }
   }
 
-  if (template.allowsBaseUrl && !template.allowsBaseUrl(baseUrl)) {
+  if (template.allowsBaseUrl && !template.allowsBaseUrl(baseUrl, destination)) {
     return {
       models: [],
       baseUrl: '',
