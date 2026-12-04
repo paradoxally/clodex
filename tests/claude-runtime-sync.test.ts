@@ -104,6 +104,59 @@ describe('refreshClaudeRuntimeFile', () => {
   });
 });
 
+describe('refreshClaudeRuntimeFile with an input it cannot read', () => {
+  const inputs = [
+    ['providers.json', '{"schemaVersion":1,"providers":['],
+    ['providers.json', '{"schemaVersion":1,"providers":"none"}'],
+    ['config.json', '{"favoriteModels":['],
+    ['config.json', '[]'],
+    ['models-dev-cache.json', 'not json'],
+  ] as const;
+
+  it.each(inputs)('keeps the previous file when %s reads %s', (name, content) => {
+    writeState();
+    refreshClaudeRuntimeFile();
+    const before = readFileSync(runtimePath(), 'utf8');
+    writeFileSync(join(home, name), content);
+
+    expect(() => refreshClaudeRuntimeFile()).toThrow(
+      new RegExp(`could not read .*${name.replace('.', '\\.')} .*kept the previous .*claude-runtime\\.json`),
+    );
+    expect(readFileSync(runtimePath(), 'utf8')).toBe(before);
+  });
+
+  it('keeps the previous file when providers.json is not a readable file', () => {
+    writeState();
+    refreshClaudeRuntimeFile();
+    const before = readFileSync(runtimePath(), 'utf8');
+    rmSync(join(home, 'providers.json'));
+    mkdirSync(join(home, 'providers.json'));
+
+    expect(() => refreshClaudeRuntimeFile()).toThrow(/could not read .*providers\.json/);
+    expect(readFileSync(runtimePath(), 'utf8')).toBe(before);
+  });
+
+  it('keeps the previous file, and the save still succeeds, when the hook hits one', () => {
+    writeState();
+    refreshClaudeRuntimeFile();
+    const before = readFileSync(runtimePath(), 'utf8');
+    onClodexStateSaved(refreshClaudeRuntimeFile);
+    writeFileSync(join(home, 'models-dev-cache.json'), 'not json');
+
+    expect(() => savePreferences({ modelAliases: [] })).not.toThrow();
+    expect(readFileSync(runtimePath(), 'utf8')).toBe(before);
+  });
+
+  it('still writes when the optional inputs are simply absent', () => {
+    writeState();
+    rmSync(join(home, 'config.json'));
+
+    refreshClaudeRuntimeFile();
+
+    expect(runtime().claude.identities).toEqual([]);
+  });
+});
+
 describe('clodex providers enable / disable', () => {
   it('parses both subcommands and refuses a missing or extra id', () => {
     expect(parseProvidersArgs(['disable', 'other'])).toEqual({ subcommand: 'disable', showHelp: false, removeId: 'other' });

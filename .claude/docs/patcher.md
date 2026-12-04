@@ -70,8 +70,12 @@ and the hook-banner sites are unchanged. Consequences that are easy to break:
   `notifyClodexStateSaved()`; the CLI registers `refreshClaudeRuntimeFile` as the listener (not under
   `--dry-run`). The writers cannot import the patcher themselves — it sits above them in the import
   graph. `clodex patch` and the launch check refresh it too. Only enabled providers' favorites go in
-  (`buildDesiredPatchConfig({ enabledProvidersOnly: true })`); a favorite whose provider is missing
-  from the registry stays, as it always has.
+  (`buildDesiredPatchConfig({ enabledProvidersOnly: true, strictRegistry: true })`); a favorite
+  whose provider is missing from the registry stays, as it always has. **A failed read never
+  replaces a good file:** the ordinary loaders read an unreadable config, registry or models.dev
+  cache as empty, so `readClaudeRuntimeInputs()` reads all three strictly first and throws, leaving
+  the previous file in place, rather than publish a list with models, windows or effort missing.
+  The unknown-window warning in `clodex patch` comes from that same enabled-only config.
 - **Baked mode still exists** (`applyClodexPatches(source, config)`), reached only by tests, so
   upstream transform changes merge without conflict. Its literals are what the runtime tables are
   checked against. The per-format probes run runtime mode (`PROBE_PATCH_OPTIONS` in

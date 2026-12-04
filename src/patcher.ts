@@ -39,7 +39,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import pc from 'picocolors';
 import * as p from '@clack/prompts';
-import { getAppHome } from './paths.js';
+import { getAppHome, getConfigPath, getProvidersPath } from './paths.js';
 import {
   getPatchManifestPath,
   readPatchManifest,
@@ -65,10 +65,10 @@ import {
   captureBuiltInPatchProofs,
   type BuiltInPatchProof,
 } from './built-in-patch-proofs.js';
-import { loadRegistry } from './registry/io.js';
+import { loadRegistry, loadRegistryStrict } from './registry/io.js';
 import { projectProviderCachedModels } from './registry/materialize.js';
 import { isRetainedOpenCodeGoProvider } from './registry/resolve-template.js';
-import { findModelsDevModel } from './registry/models-dev.js';
+import { findModelsDevModel, getUserModelsDevCachePath } from './registry/models-dev.js';
 import { findClaudeBinary, getClaudeVersionForBinary } from './launch.js';
 import { claudeExtensionDriftWarnings } from './editor-extension-version.js';
 import { resolveThroughNpmShims } from './npm-shim.js';
@@ -339,9 +339,38 @@ export function refreshClaudeRuntimeFile(): {
   file: ClaudeRuntimeFile;
   desired: DesiredPatchConfig;
 } {
-  const desired = buildDesiredPatchConfig({ enabledProvidersOnly: true });
+  const desired = readClaudeRuntimeInputs();
   const file = buildClaudeRuntimeFile(desired.config, desired.metaById);
   return { changed: writeClaudeRuntimeFile(file), file, desired };
+}
+
+/**
+ * The ordinary loaders read an unreadable config, registry or models.dev cache as empty, which here
+ * would replace a good model list with one that lacks the models, windows or effort levels. Read
+ * each strictly first and refuse to write rather than publish a degraded file.
+ */
+function readClaudeRuntimeInputs(): DesiredPatchConfig {
+  const strictly = <T>(path: string, read: () => T): T => {
+    try {
+      return read();
+    } catch (err) {
+      throw new Error(
+        `could not read ${path} (${err instanceof Error ? err.message : String(err)}); `
+        + `kept the previous ${getClaudeRuntimePath()}`,
+      );
+    }
+  };
+  const parseIfPresent = (path: string) => {
+    if (!existsSync(path)) return;
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a JSON object');
+  };
+  const configPath = getConfigPath();
+  strictly(configPath, () => parseIfPresent(configPath));
+  const modelsDevPath = getUserModelsDevCachePath();
+  strictly(modelsDevPath, () => parseIfPresent(modelsDevPath));
+  const providersPath = getProvidersPath();
+  return strictly(providersPath, () => buildDesiredPatchConfig({ enabledProvidersOnly: true, strictRegistry: true }));
 }
 
 function describeClaudeRuntime(file: ClaudeRuntimeFile): string {
@@ -363,6 +392,8 @@ export interface DesiredPatchConfigOptions {
   sessionStops?: boolean;
   /** Leave out favorites whose provider is in the registry but disabled. */
   enabledProvidersOnly?: boolean;
+  /** Throw on an unreadable providers.json instead of reading it as empty. */
+  strictRegistry?: boolean;
 }
 
 export function buildDesiredPatchConfig(
@@ -371,7 +402,7 @@ export function buildDesiredPatchConfig(
   const prefs = loadPreferences();
   const favorites = prefs.favoriteModels ?? [];
   const aliases = prefs.modelAliases;
-  const registry = loadRegistry();
+  const registry = options.strictRegistry ? loadRegistryStrict() : loadRegistry();
 
   const providerById = new Map(registry.providers.map(provider => [provider.id, provider]));
   const projectedModelsByProvider = new Map<string, ReturnType<typeof projectProviderCachedModels>>();
@@ -1502,13 +1533,6 @@ export async function runPatchCommand(opts: {
     p.log.error('No favorite models to patch. Save favorites with `clodex models` first.');
     return 1;
   }
-  for (const id of desired.unknownWindows) {
-    p.log.warn(
-      `No context window metadata for ${id} — Claude Code will assume the 200k default. `
-      + 'Refresh the provider\'s models, then set a window with '
-      + '`clodex models --context <model=stop> --save`, then start a new Claude Code session.',
-    );
-  }
   reportRejectedModelAliases(desired.rejectedAliasRejections);
 
   let runtime: ReturnType<typeof refreshClaudeRuntimeFile>;
@@ -1516,10 +1540,17 @@ export async function runPatchCommand(opts: {
     runtime = refreshClaudeRuntimeFile();
   } catch (err) {
     p.log.error(
-      `Could not write ${getClaudeRuntimePath()}, which a patched Claude Code reads its models from: `
+      `Could not update ${getClaudeRuntimePath()}, which a patched Claude Code reads its models from: `
       + `${err instanceof Error ? err.message : String(err)}`,
     );
     return 1;
+  }
+  for (const id of runtime.desired.unknownWindows) {
+    p.log.warn(
+      `No context window metadata for ${id} — Claude Code will assume the 200k default. `
+      + 'Refresh the provider\'s models, then set a window with '
+      + '`clodex models --context <model=stop> --save`, then start a new Claude Code session.',
+    );
   }
 
   const localPatches = inspectLocalPatchSource(

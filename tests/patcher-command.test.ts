@@ -263,9 +263,8 @@ describe('runPatchCommand unknown context window warning', () => {
   // The harness saves a favorite with no provider registry behind it, so the
   // favorite carries no window metadata — which is exactly the state that produces
   // this warning. Naming no remedy left the user with a 200k window and nothing to
-  // do about it; both halves of the remedy matter, because a saved stop does not
-  // reach an already-patched binary until `clodex patch` runs again.
-  it('names the command that sets a window and says to re-run the patch', async () => {
+  // do about it.
+  it('names the command that sets a window and says a new session picks it up', async () => {
     installClaude('2.1.220');
 
     expect(await runPatchCommand({})).toBe(0);
@@ -275,6 +274,37 @@ describe('runPatchCommand unknown context window warning', () => {
     expect(warning).toContain('Claude Code will assume the 200k default');
     expect(warning).toContain('clodex models --context <model=stop> --save');
     expect(warning).toContain('then start a new Claude Code session');
+  });
+
+  it('says nothing about a disabled provider\'s model, which Claude Code never lists', async () => {
+    installClaude('2.1.220');
+    writeFileSync(join(clodexHome, 'providers.json'), JSON.stringify({
+      schemaVersion: 1,
+      providers: [{
+        id: 'parked',
+        templateId: 'openai',
+        name: 'Parked',
+        enabled: false,
+        authRef: 'env:PARKED_KEY',
+        api: { npm: '@ai-sdk/openai' },
+        modelsCache: { fetchedAt: '2026-12-01T00:00:00.000Z', models: [{ id: 'no-window', name: 'No Window' }] },
+        addedAt: '2026-12-01T00:00:00.000Z',
+      }],
+    }));
+    writeFileSync(join(clodexHome, 'config.json'), JSON.stringify({
+      favoriteModels: [
+        { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+        { providerId: 'parked', modelId: 'not-in-its-cache' },
+      ],
+      modelAliases: [{ name: 'sol', providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+    }));
+
+    expect(await runPatchCommand({})).toBe(0);
+
+    const warnings = logs.filter(line => line.startsWith('warn: No context window metadata'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('clodex:openai-oauth:gpt-5.6-sol');
+    expect(runtimeFile().claude.identities).toEqual(['sol']);
   });
 });
 
@@ -1223,6 +1253,20 @@ describe('runPatchCommand with several saved aliases for one model', () => {
 });
 
 describe('runPatchCommand with the runtime model list', () => {
+  it('keeps the previous list and fails when the registry cannot be read', async () => {
+    installClaude('2.1.220');
+    expect(await runPatchCommand({})).toBe(0);
+    const before = readFileSync(join(clodexHome, 'claude-runtime.json'), 'utf8');
+    writeFileSync(join(clodexHome, 'providers.json'), '{"schemaVersion":1,"providers":[');
+
+    expect(await runPatchCommand({})).toBe(1);
+
+    expect(readFileSync(join(clodexHome, 'claude-runtime.json'), 'utf8')).toBe(before);
+    expect(logs).toContainEqual(expect.stringMatching(
+      /^error: Could not update .*claude-runtime\.json.*could not read .*providers\.json .*kept the previous/,
+    ));
+  });
+
   it('writes the model list the patched binary reads', async () => {
     installClaude('2.1.220');
 
