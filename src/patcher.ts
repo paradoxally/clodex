@@ -69,6 +69,7 @@ import { loadRegistry, loadRegistryStrict } from './registry/io.js';
 import { projectProviderCachedModels } from './registry/materialize.js';
 import { isRetainedOpenCodeGoProvider } from './registry/resolve-template.js';
 import { findModelsDevModel, getUserModelsDevCachePath } from './registry/models-dev.js';
+import type { ProviderRegistry } from './registry/types.js';
 import { findClaudeBinary, getClaudeVersionForBinary } from './launch.js';
 import { claudeExtensionDriftWarnings } from './editor-extension-version.js';
 import { resolveThroughNpmShims } from './npm-shim.js';
@@ -350,27 +351,38 @@ export function refreshClaudeRuntimeFile(): {
  * each strictly first and refuse to write rather than publish a degraded file.
  */
 function readClaudeRuntimeInputs(): DesiredPatchConfig {
+  const fail = (what: string, err: unknown): never => {
+    const runtimePath = getClaudeRuntimePath();
+    const outcome = existsSync(runtimePath) ? `kept the previous ${runtimePath}` : `no ${runtimePath} was written`;
+    throw new Error(`${what} (${err instanceof Error ? err.message : String(err)}); ${outcome}`);
+  };
   const strictly = <T>(path: string, read: () => T): T => {
     try {
       return read();
     } catch (err) {
-      throw new Error(
-        `could not read ${path} (${err instanceof Error ? err.message : String(err)}); `
-        + `kept the previous ${getClaudeRuntimePath()}`,
-      );
+      return fail(`could not read ${path}`, err);
     }
   };
-  const parseIfPresent = (path: string) => {
-    if (!existsSync(path)) return;
+  const parseIfPresent = (path: string): Record<string, unknown> | undefined => {
+    if (!existsSync(path)) return undefined;
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a JSON object');
+    return parsed as Record<string, unknown>;
   };
   const configPath = getConfigPath();
-  strictly(configPath, () => parseIfPresent(configPath));
+  strictly(configPath, () => {
+    const favorites = parseIfPresent(configPath)?.favoriteModels;
+    if (favorites !== undefined && !Array.isArray(favorites)) throw new Error('"favoriteModels" is not a list');
+  });
   const modelsDevPath = getUserModelsDevCachePath();
   strictly(modelsDevPath, () => parseIfPresent(modelsDevPath));
   const providersPath = getProvidersPath();
-  return strictly(providersPath, () => buildDesiredPatchConfig({ enabledProvidersOnly: true, strictRegistry: true }));
+  const registry = strictly(providersPath, () => loadRegistryStrict(providersPath));
+  try {
+    return buildDesiredPatchConfig({ enabledProvidersOnly: true, registry });
+  } catch (err) {
+    return fail('could not build the model list', err);
+  }
 }
 
 function describeClaudeRuntime(file: ClaudeRuntimeFile): string {
@@ -392,8 +404,8 @@ export interface DesiredPatchConfigOptions {
   sessionStops?: boolean;
   /** Leave out favorites whose provider is in the registry but disabled. */
   enabledProvidersOnly?: boolean;
-  /** Throw on an unreadable providers.json instead of reading it as empty. */
-  strictRegistry?: boolean;
+  /** An already loaded registry, used in place of a lenient read of providers.json. */
+  registry?: ProviderRegistry;
 }
 
 export function buildDesiredPatchConfig(
@@ -402,7 +414,7 @@ export function buildDesiredPatchConfig(
   const prefs = loadPreferences();
   const favorites = prefs.favoriteModels ?? [];
   const aliases = prefs.modelAliases;
-  const registry = options.strictRegistry ? loadRegistryStrict() : loadRegistry();
+  const registry = options.registry ?? loadRegistry();
 
   const providerById = new Map(registry.providers.map(provider => [provider.id, provider]));
   const projectedModelsByProvider = new Map<string, ReturnType<typeof projectProviderCachedModels>>();

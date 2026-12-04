@@ -70,7 +70,7 @@ and the hook-banner sites are unchanged. Consequences that are easy to break:
   `notifyClodexStateSaved()`; the CLI registers `refreshClaudeRuntimeFile` as the listener (not under
   `--dry-run`). The writers cannot import the patcher themselves — it sits above them in the import
   graph. `clodex patch` and the launch check refresh it too. Only enabled providers' favorites go in
-  (`buildDesiredPatchConfig({ enabledProvidersOnly: true, strictRegistry: true })`); a favorite
+  (`buildDesiredPatchConfig({ enabledProvidersOnly: true, registry })`, the registry read strictly); a favorite
   whose provider is missing from the registry stays, as it always has. **A failed read never
   replaces a good file:** the ordinary loaders read an unreadable config, registry or models.dev
   cache as empty, so `readClaudeRuntimeInputs()` reads all three strictly first and throws, leaving

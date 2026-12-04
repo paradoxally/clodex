@@ -125,6 +125,44 @@ describe('refreshClaudeRuntimeFile with an input it cannot read', () => {
     expect(readFileSync(runtimePath(), 'utf8')).toBe(before);
   });
 
+  it('blames config.json, not providers.json, for favorites that are not a list', () => {
+    writeState();
+    refreshClaudeRuntimeFile();
+    const before = readFileSync(runtimePath(), 'utf8');
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ favoriteModels: 'luna6' }));
+
+    expect(() => refreshClaudeRuntimeFile()).toThrow(
+      /^could not read .*config\.json \("favoriteModels" is not a list\); kept the previous /,
+    );
+    expect(readFileSync(runtimePath(), 'utf8')).toBe(before);
+  });
+
+  it('reports a fault in building the list as itself, not as an unreadable providers.json', () => {
+    writeState();
+    refreshClaudeRuntimeFile();
+    const before = readFileSync(runtimePath(), 'utf8');
+    const config = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ ...config, modelAliases: { name: 'luna6' } }));
+
+    let message = '';
+    try {
+      refreshClaudeRuntimeFile();
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toMatch(/^could not build the model list \(Saved model aliases are malformed.*\); kept the previous /);
+    expect(message).not.toContain('providers.json');
+    expect(readFileSync(runtimePath(), 'utf8')).toBe(before);
+  });
+
+  it('does not claim to have kept a file that never existed', () => {
+    writeState();
+    writeFileSync(join(home, 'providers.json'), '{"schemaVersion":1,"providers":[');
+
+    expect(() => refreshClaudeRuntimeFile()).toThrow(/; no .*claude-runtime\.json was written$/);
+    expect(existsSync(runtimePath())).toBe(false);
+  });
+
   it('keeps the previous file when providers.json is not a readable file', () => {
     writeState();
     refreshClaudeRuntimeFile();
