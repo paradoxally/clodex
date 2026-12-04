@@ -164,7 +164,7 @@ async function refreshApiListProvider(
   // send and applies none of the committed allowlist/metadata overlay. The
   // retained built-in discovers through its template whatever npm it names;
   // ordinary Anthropic providers keep this branch unchanged.
-  if (!retained && npm === '@ai-sdk/anthropic') {
+  if (!retained && npm === '@ai-sdk/anthropic' && !template.parseModels) {
     const fetched = await fetchAnthropicModels(safeBaseUrl, apiKey);
     if (fetched.error || fetched.models.length === 0) {
       return { models: [], error: fetched.error ?? 'No models returned.', baseUrl: fetched.baseUrl };

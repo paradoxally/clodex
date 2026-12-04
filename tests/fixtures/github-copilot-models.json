@@ -1,0 +1,821 @@
+{
+ "object": "list",
+ "data": [
+  {
+   "billing": {
+    "restricted_to": [
+     "pro",
+     "pro_plus",
+     "business",
+     "enterprise",
+     "max"
+    ],
+    "token_prices": {
+     "batch_size": 1000000,
+     "default": {
+      "cache_price": 1,
+      "cache_write_1h_price": 22,
+      "cache_write_price": 13,
+      "context_max": 100000,
+      "input_price": 11,
+      "output_price": 55
+     },
+     "long_context": {
+      "cache_price": 5,
+      "cache_write_1h_price": 110,
+      "cache_write_price": 68,
+      "context_max": 936000,
+      "input_price": 55,
+      "output_price": 275
+     },
+     "preferred_tier": "long_context"
+    }
+   },
+   "capabilities": {
+    "family": "claude-haiku-5.5",
+    "limits": {
+     "max_context_window_tokens": 1000000,
+     "max_non_streaming_output_tokens": 16000,
+     "max_output_tokens": 128000,
+     "max_prompt_tokens": 936000,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 5,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "image/gif",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "adaptive_thinking": true,
+     "parallel_tool_calls": true,
+     "reasoning_effort": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "streaming": true,
+     "structured_outputs": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "claude-haiku-5.5",
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "lightweight",
+   "model_picker_enabled": true,
+   "model_picker_price_category": "low",
+   "name": "Claude Haiku 5.5",
+   "object": "model",
+   "policy": {
+    "state": "enabled",
+    "terms": "(terms)"
+   },
+   "preview": false,
+   "supported_endpoints": [
+    "/v1/messages",
+    "/chat/completions"
+   ],
+   "vendor": "Anthropic",
+   "version": "claude-haiku-5.5"
+  },
+  {
+   "billing": {
+    "restricted_to": [
+     "pro_plus",
+     "business",
+     "enterprise",
+     "max"
+    ],
+    "token_prices": {
+     "batch_size": 1000000,
+     "default": {
+      "cache_price": 22,
+      "cache_write_1h_price": 880,
+      "cache_write_price": 550,
+      "context_max": 200000,
+      "input_price": 440,
+      "output_price": 2200
+     },
+     "long_context": {
+      "cache_price": 22,
+      "cache_write_1h_price": 880,
+      "cache_write_price": 550,
+      "context_max": 1000000,
+      "input_price": 440,
+      "output_price": 2200
+     }
+    }
+   },
+   "capabilities": {
+    "family": "claude-opus-5.5",
+    "limits": {
+     "max_context_window_tokens": 1000000,
+     "max_non_streaming_output_tokens": 16000,
+     "max_output_tokens": 128000,
+     "max_prompt_tokens": 1000000,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 1,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "image/gif",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "adaptive_thinking": true,
+     "parallel_tool_calls": true,
+     "reasoning_effort": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "streaming": true,
+     "structured_outputs": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "claude-opus-5.5",
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "powerful",
+   "model_picker_enabled": true,
+   "model_picker_price_category": "high",
+   "name": "Claude Opus 5.5",
+   "object": "model",
+   "policy": {
+    "state": "enabled",
+    "terms": "(terms)"
+   },
+   "preview": false,
+   "supported_endpoints": [
+    "/v1/messages",
+    "/chat/completions"
+   ],
+   "vendor": "Anthropic",
+   "version": "claude-opus-5.5"
+  },
+  {
+   "billing": {
+    "restricted_to": [
+     "pro_plus",
+     "business",
+     "enterprise",
+     "max"
+    ],
+    "token_prices": {
+     "batch_size": 1000000,
+     "default": {
+      "cache_price": 55,
+      "cache_write_1h_price": 1100,
+      "cache_write_price": 687,
+      "context_max": 200000,
+      "input_price": 550,
+      "output_price": 2750
+     },
+     "long_context": {
+      "cache_price": 55,
+      "cache_write_1h_price": 1100,
+      "cache_write_price": 687,
+      "context_max": 936000,
+      "input_price": 550,
+      "output_price": 2750
+     }
+    }
+   },
+   "capabilities": {
+    "family": "claude-opus-5",
+    "limits": {
+     "max_context_window_tokens": 1000000,
+     "max_non_streaming_output_tokens": 16000,
+     "max_output_tokens": 64000,
+     "max_prompt_tokens": 936000,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 1,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "image/gif",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "adaptive_thinking": true,
+     "max_thinking_budget": 32000,
+     "min_thinking_budget": 1024,
+     "parallel_tool_calls": true,
+     "reasoning_effort": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "streaming": true,
+     "structured_outputs": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "claude-opus-5",
+   "info_messages": [
+    {
+     "code": "model_pending_deprecation",
+     "message": "Claude Opus 5 has a planned deprecation date of 2026-11-16."
+    }
+   ],
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "powerful",
+   "model_picker_enabled": false,
+   "model_picker_price_category": "high",
+   "name": "Claude Opus 5",
+   "object": "model",
+   "policy": {
+    "state": "enabled",
+    "terms": "(terms)"
+   },
+   "preview": false,
+   "supported_endpoints": [
+    "/v1/messages",
+    "/chat/completions"
+   ],
+   "vendor": "Anthropic",
+   "version": "claude-opus-5"
+  },
+  {
+   "billing": {
+    "restricted_to": [
+     "pro",
+     "pro_plus",
+     "business",
+     "enterprise",
+     "max"
+    ],
+    "token_prices": {
+     "batch_size": 1000000,
+     "default": {
+      "cache_price": 11,
+      "cache_write_1h_price": 440,
+      "cache_write_price": 275,
+      "context_max": 200000,
+      "input_price": 220,
+      "output_price": 1100
+     },
+     "long_context": {
+      "cache_price": 11,
+      "cache_write_1h_price": 440,
+      "cache_write_price": 275,
+      "context_max": 936000,
+      "input_price": 220,
+      "output_price": 1100
+     }
+    }
+   },
+   "capabilities": {
+    "family": "claude-sonnet-5.5",
+    "limits": {
+     "max_context_window_tokens": 1000000,
+     "max_non_streaming_output_tokens": 16000,
+     "max_output_tokens": 128000,
+     "max_prompt_tokens": 936000,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 5,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "image/gif",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "adaptive_thinking": true,
+     "parallel_tool_calls": true,
+     "reasoning_effort": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "streaming": true,
+     "structured_outputs": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "claude-sonnet-5.5",
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "versatile",
+   "model_picker_enabled": true,
+   "model_picker_price_category": "medium",
+   "name": "Claude Sonnet 5.5",
+   "object": "model",
+   "policy": {
+    "state": "enabled",
+    "terms": "(terms)"
+   },
+   "preview": false,
+   "supported_endpoints": [
+    "/v1/messages",
+    "/chat/completions"
+   ],
+   "vendor": "Anthropic",
+   "version": "claude-sonnet-5.5"
+  },
+  {
+   "billing": {
+    "restricted_to": [
+     "pro",
+     "pro_plus",
+     "business",
+     "enterprise",
+     "max"
+    ],
+    "token_prices": {
+     "batch_size": 1000000,
+     "default": {
+      "cache_price": 22,
+      "cache_write_1h_price": 440,
+      "cache_write_price": 275,
+      "context_max": 200000,
+      "input_price": 220,
+      "output_price": 1100
+     },
+     "long_context": {
+      "cache_price": 22,
+      "cache_write_1h_price": 440,
+      "cache_write_price": 275,
+      "context_max": 936000,
+      "input_price": 220,
+      "output_price": 1100
+     }
+    }
+   },
+   "capabilities": {
+    "family": "claude-sonnet-5",
+    "limits": {
+     "max_context_window_tokens": 1000000,
+     "max_non_streaming_output_tokens": 16000,
+     "max_output_tokens": 64000,
+     "max_prompt_tokens": 936000,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 5,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "image/gif",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "adaptive_thinking": true,
+     "max_thinking_budget": 32000,
+     "min_thinking_budget": 1024,
+     "parallel_tool_calls": true,
+     "reasoning_effort": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "streaming": true,
+     "structured_outputs": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "claude-sonnet-5",
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "versatile",
+   "model_picker_enabled": true,
+   "model_picker_price_category": "medium",
+   "name": "Claude Sonnet 5",
+   "object": "model",
+   "policy": {
+    "state": "enabled",
+    "terms": "(terms)"
+   },
+   "preview": false,
+   "supported_endpoints": [
+    "/v1/messages",
+    "/chat/completions"
+   ],
+   "vendor": "Anthropic",
+   "version": "claude-sonnet-5"
+  },
+  {
+   "billing": {
+    "restricted_to": [
+     "pro_plus",
+     "business",
+     "enterprise",
+     "max"
+    ],
+    "token_prices": {
+     "batch_size": 1000000,
+     "default": {
+      "cache_price": 22,
+      "cache_write_price": 0,
+      "context_max": 200000,
+      "input_price": 440,
+      "output_price": 2200
+     },
+     "long_context": {
+      "cache_price": 22,
+      "cache_write_price": 0,
+      "context_max": 983040,
+      "input_price": 440,
+      "output_price": 2200
+     }
+    }
+   },
+   "capabilities": {
+    "family": "gemini-4-argon",
+    "limits": {
+     "max_context_window_tokens": 1048576,
+     "max_non_streaming_output_tokens": 32768,
+     "max_output_tokens": 65536,
+     "max_prompt_tokens": 983040,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 10,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "image/heic",
+       "image/heif",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "parallel_tool_calls": true,
+     "reasoning_effort": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "streaming": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "gemini-4-argon",
+   "info_messages": [
+    {
+     "code": "model_pending_deprecation",
+     "message": "Gemini 4 Argon has a planned deprecation date of 2026-12-14."
+    }
+   ],
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "powerful",
+   "model_picker_enabled": true,
+   "model_picker_price_category": "high",
+   "name": "Gemini 4 Argon",
+   "object": "model",
+   "policy": {
+    "state": "enabled",
+    "terms": "(terms)"
+   },
+   "preview": false,
+   "supported_endpoints": [
+    "/chat/completions"
+   ],
+   "vendor": "Google",
+   "version": "gemini-4-argon"
+  },
+  {
+   "billing": {
+    "restricted_to": [
+     "pro_plus",
+     "business",
+     "enterprise",
+     "max"
+    ],
+    "token_prices": {
+     "batch_size": 1000000,
+     "default": {
+      "cache_price": 22,
+      "cache_write_price": 0,
+      "context_max": 200000,
+      "input_price": 440,
+      "output_price": 2200
+     },
+     "long_context": {
+      "cache_price": 22,
+      "cache_write_price": 0,
+      "context_max": 936000,
+      "input_price": 440,
+      "output_price": 2200
+     }
+    }
+   },
+   "capabilities": {
+    "family": "gemini-4-carbon",
+    "limits": {
+     "max_context_window_tokens": 1000000,
+     "max_output_tokens": 64000,
+     "max_prompt_tokens": 936000,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 10,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "image/heic",
+       "image/heif",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "parallel_tool_calls": true,
+     "reasoning_effort": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "streaming": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "gemini-4-carbon",
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "powerful",
+   "model_picker_enabled": true,
+   "model_picker_price_category": "high",
+   "name": "Gemini 4 Carbon",
+   "object": "model",
+   "preview": false,
+   "supported_endpoints": [
+    "/chat/completions"
+   ],
+   "vendor": "Google",
+   "version": "gemini-4-carbon"
+  },
+  {
+   "billing": {
+    "restricted_to": [
+     "free",
+     "edu",
+     "pro",
+     "pro_plus",
+     "business",
+     "enterprise",
+     "max"
+    ],
+    "token_prices": {
+     "batch_size": 1000000,
+     "default": {
+      "cache_price": 1,
+      "cache_write_price": 13,
+      "context_max": 272000,
+      "input_price": 11,
+      "output_price": 55
+     },
+     "long_context": {
+      "cache_price": 2,
+      "cache_write_price": 27,
+      "context_max": 872000,
+      "input_price": 22,
+      "output_price": 82
+     }
+    }
+   },
+   "capabilities": {
+    "family": "gpt-6-luna",
+    "limits": {
+     "max_context_window_tokens": 1000000,
+     "max_output_tokens": 128000,
+     "max_prompt_tokens": 872000,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 1,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "image/gif",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "parallel_tool_calls": true,
+     "reasoning_effort": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "streaming": true,
+     "structured_outputs": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "gpt-6-luna",
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "lightweight",
+   "model_picker_enabled": true,
+   "model_picker_price_category": "low",
+   "name": "GPT-6 Luna",
+   "object": "model",
+   "policy": {
+    "state": "enabled",
+    "terms": "(terms)"
+   },
+   "preview": false,
+   "supported_endpoints": [
+    "/responses",
+    "ws:/responses"
+   ],
+   "vendor": "OpenAI",
+   "version": "gpt-6-luna"
+  },
+  {
+   "billing": {
+    "token_prices": {
+     "batch_size": 1000000,
+     "default": {
+      "cache_price": 11,
+      "cache_write_price": 137,
+      "input_price": 110,
+      "output_price": 550
+     }
+    }
+   },
+   "capabilities": {
+    "family": "claude-haiku-4.5",
+    "limits": {
+     "max_context_window_tokens": 200000,
+     "max_non_streaming_output_tokens": 16000,
+     "max_output_tokens": 64000,
+     "max_prompt_tokens": 136000,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 5,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "max_thinking_budget": 32000,
+     "min_thinking_budget": 1024,
+     "parallel_tool_calls": true,
+     "streaming": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "claude-haiku-4.5",
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "lightweight",
+   "model_picker_enabled": true,
+   "model_picker_price_category": "low",
+   "name": "Claude Haiku 4.5",
+   "object": "model",
+   "policy": {
+    "state": "enabled",
+    "terms": "(terms)"
+   },
+   "preview": false,
+   "supported_endpoints": [
+    "/chat/completions",
+    "/v1/messages"
+   ],
+   "vendor": "Anthropic",
+   "version": "claude-haiku-4.5"
+  },
+  {
+   "billing": {
+    "token_prices": {
+     "batch_size": 0,
+     "default": {
+      "cache_price": 0,
+      "cache_write_price": 0,
+      "input_price": 0,
+      "output_price": 0
+     }
+    }
+   },
+   "capabilities": {
+    "family": "gpt-4.1",
+    "limits": {
+     "max_context_window_tokens": 128000,
+     "max_output_tokens": 16384,
+     "max_prompt_tokens": 64000,
+     "vision": {
+      "max_prompt_image_size": 3145728,
+      "max_prompt_images": 1,
+      "supported_media_types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp",
+       "image/gif",
+       "application/pdf"
+      ]
+     }
+    },
+    "object": "model_capabilities",
+    "supports": {
+     "parallel_tool_calls": true,
+     "streaming": true,
+     "structured_outputs": true,
+     "tool_calls": true,
+     "vision": true
+    },
+    "tokenizer": "o200k_base",
+    "type": "chat"
+   },
+   "id": "gpt-4.1",
+   "info_messages": [
+    {
+     "code": "model_pending_deprecation",
+     "message": "GPT-4.1 has a planned deprecation date of 2026-06-01."
+    }
+   ],
+   "is_chat_default": false,
+   "is_chat_fallback": false,
+   "model_picker_category": "versatile",
+   "model_picker_enabled": false,
+   "model_picker_price_category": "medium",
+   "name": "GPT-4.1",
+   "object": "model",
+   "policy": {
+    "state": "enabled",
+    "terms": "(terms)"
+   },
+   "preview": false,
+   "vendor": "Azure OpenAI",
+   "version": "gpt-4.1-2025-04-14"
+  }
+ ]
+}

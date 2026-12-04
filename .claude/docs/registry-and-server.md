@@ -4,8 +4,10 @@
 
 ## Provider registry
 
-`src/registry/`. The shipped registry has four provider templates in `src/provider-templates.ts`:
-`openai` (API key), `openai-oauth`, `opencode-go`, and `ollama-cloud`. `provider-auth.ts` implements the OpenAI
+`src/registry/`. The shipped registry has five provider templates in `src/provider-templates.ts`:
+`openai` (API key), `openai-oauth`, `opencode-go`, `ollama-cloud`, and `github-copilot`. The last is
+not offered by `providers add`: its credential is copied from OpenCode's Copilot login
+(`providers auth github-copilot --from-opencode`, `src/github-copilot-opencode.ts`). `provider-auth.ts` implements the OpenAI
 OAuth sign-in (device code by default; browser PKCE via `--browser` for workspaces that disable
 device codes). Interactive entry points that don't take flags — the providers hub's auth and
 add-account actions, the provider detail menu, `providers add`'s OAuth path, and the first-run
@@ -58,6 +60,12 @@ Provider templates can declare reusable controls for non-default behavior:
 
 - **`verifyCredential`** runs an optional template-owned probe before a credential is persisted. It
   receives only the key: a caller-provided base URL must never redirect a live credential.
+- **`modelListHeaders` / `parseModels` / `allowsBaseUrl`** let a template list models from an
+  endpoint that is not an OpenAI-style list, with its own auth headers, and refuse a base URL it
+  does not own. `allowsBaseUrl` is checked in `fetchTemplateModels` before the request, so it
+  covers `providers add` and `refresh-models` only; inference sends the credential to the stored
+  `api.url` without re-checking it. For `github-copilot` it admits `*.githubcopilot.com` and any
+  `copilot-api.<domain>` (a GitHub Enterprise Server domain can be anything), over HTTPS.
 - **`staticModelPolicy` / `preserveModelPricing`** let a template restrict live discovery to its
   committed allowlist and retain provider-supplied prices. Read pricing preservation through
   `providerPreservesModelPricing()`, which falls back to the template when persisted state predates

@@ -18,7 +18,12 @@ import {
   type OpenAiRequest,
 } from '../openai-adapter.js';
 import { sendJson, readBody, watchClientDisconnect, clientDisconnected } from '../http-utils.js';
-import { relayAnthropicMessages, resolveOAuthRetryReplacement } from '../upstream-forward.js';
+import {
+  isThreadContinuation,
+  relayAnthropicMessages,
+  resolveOAuthRetryReplacement,
+  THREAD_UNSUPPORTED_BODY,
+} from '../upstream-forward.js';
 import {
   anthropicPromptTooLongMessage,
   estimateAnthropicInputTokens,
@@ -35,6 +40,7 @@ import {
   getLatestMessagePreview,
   writeInferenceRequestLog,
   writeInferenceResponseErrorLog,
+  writeInferenceWebSearchLog,
   writeSecureLogLine,
   resetTraceLog,
   writeWebSocketDiagnosticLog,
@@ -67,6 +73,13 @@ import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-webs
 import { isOpenCodeGoModel, openCodeGoSessionHeaders } from '../data/opencode-go-models.js';
 import { getOpenCodeGoLimitHeaders, refreshOpenCodeGoUsage } from '../opencode-go-usage.js';
 import { anthropicBodyForUpstream, isAnthropicFirstPartyUpstream } from '../third-party-anthropic-body.js';
+import {
+  GITHUB_COPILOT_SEARCH_UNAVAILABLE,
+  isGitHubCopilotUpstream,
+  logGitHubCopilotRepair,
+  refusesGitHubCopilotSearch,
+  withGitHubCopilotRelay,
+} from '../github-copilot.js';
 import { hidesThinkingText } from '../thinking-display.js';
 import { listenTcpServer, tcpListenerUrlHost } from '../listener-ready.js';
 
@@ -319,6 +332,30 @@ async function handleAnthropicMessages(
       sendJson(res, 400, { error: { message: `Model ${model.id} has no Anthropic baseUrl configured` } });
       return;
     }
+    // Same refusal proxy mode gives every upstream without threads, so Claude Code resends the
+    // whole conversation instead of Copilot answering a fragment.
+    if (isGitHubCopilotUpstream(model) && isThreadContinuation(body)) {
+      plog(() => `thread continuation refused: model=${body.model} upstream does not hold threads`);
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(THREAD_UNSUPPORTED_BODY);
+      return;
+    }
+    if (refusesGitHubCopilotSearch(model, body)) {
+      plog(`web search refused: model=${body.model} has no Claude login to reroute it to`);
+      if (options.inferenceLogPath) {
+        writeInferenceWebSearchLog(options.inferenceLogPath, {
+          event: 'web_search_refused',
+          requestId,
+          modelId: String(body.model),
+          provider: inferenceProvider(model),
+        });
+      }
+      sendJson(res, 400, {
+        type: 'error',
+        error: { type: 'invalid_request_error', message: GITHUB_COPILOT_SEARCH_UNAVAILABLE },
+      });
+      return;
+    }
     const messagesUrl = `${model.baseUrl}/v1/messages`;
     let apiKey: string;
     try {
@@ -379,7 +416,7 @@ async function handleAnthropicMessages(
       ? getOpenCodeGoLimitHeaders(apiKey, message => plog(message))
       : undefined;
     try {
-      await relayAnthropicMessages(res, messagesUrl, forwardBody, apiKey, clientWantsStream, {
+      await relayAnthropicMessages(res, messagesUrl, forwardBody, apiKey, clientWantsStream, withGitHubCopilotRelay({
         inboundBeta: effectiveBeta,
         authType,
         log: message => plog(message),
@@ -406,7 +443,11 @@ async function handleAnthropicMessages(
               errorContent,
             })
           : undefined,
-      });
+      }, model, forwardBody, logGitHubCopilotRepair(options.inferenceLogPath, {
+        requestId,
+        modelId: String(body.model),
+        provider: inferenceProvider(model),
+      })));
     } catch (err) {
       // Cancellation is not a failure to report: the client that would read the
       // error is the one that left. Proxy mode makes the same choice.
@@ -684,7 +725,7 @@ async function handleAnthropicCountTokens(
   const countTokensUrl = `${model.baseUrl}/v1/messages/count_tokens`;
   plog(() => `anthropic-count-tokens → ${countTokensUrl} oauth=${isOAuth}`);
   try {
-    await relayAnthropicMessages(res, countTokensUrl, forwardBody, apiKey, false, {
+    await relayAnthropicMessages(res, countTokensUrl, forwardBody, apiKey, false, withGitHubCopilotRelay({
       inboundBeta,
       authType,
       log: message => plog(message),
@@ -692,7 +733,10 @@ async function handleAnthropicCountTokens(
       refreshToken,
       onTokenRefreshed: refreshed => { model.apiKey = refreshed; },
       signal: clientAbort.signal,
-    });
+    }, model, forwardBody, logGitHubCopilotRepair(options.inferenceLogPath, {
+      modelId: String(body.model),
+      provider: inferenceProvider(model),
+    })));
   } catch (err) {
     if (clientDisconnected(clientAbort.signal)) return;
     throw err;

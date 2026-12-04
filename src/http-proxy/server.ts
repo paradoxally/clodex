@@ -15,6 +15,11 @@ import { listenTcpServer } from '../listener-ready.js';
 import { routeUnavailableMessage } from '../route-unavailable.js';
 import { emitParentNotice } from '../parent-notice.js';
 import {
+  carriesWebSearchTool,
+  GITHUB_COPILOT_SEARCH_MODEL,
+  isGitHubCopilotUpstream,
+} from '../github-copilot.js';
+import {
   outageRetryDelayMs,
   passthroughOutageHoldMs,
   passthroughUpstreamRetries,
@@ -48,6 +53,7 @@ import {
   writeSecureLogLine,
   INFERENCE_PROGRESS_INTERVAL_MS,
   writeInferenceRequestLog,
+  writeInferenceWebSearchLog,
   writeInferenceRouteUnavailableLog,
   writeInferenceResponseLifecycleLog,
   writeInferenceResponseErrorLog,
@@ -377,6 +383,24 @@ function requestHeadersWithoutProxyHeaders(req: http.IncomingMessage): string[] 
     headers.push(name, req.rawHeaders[i + 1] ?? '');
   }
   return headers;
+}
+
+/**
+ * Point the request's own header block at a replacement body: the decoded JSON clodex rewrote, so
+ * any content or transfer encoding the client used no longer describes it.
+ */
+function replaceRequestBody(req: http.IncomingMessage, length: number): void {
+  const headers: string[] = [];
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    const name = req.rawHeaders[i]!.toLowerCase();
+    if (name === 'content-length' || name === 'content-encoding' || name === 'transfer-encoding') continue;
+    headers.push(req.rawHeaders[i]!, req.rawHeaders[i + 1] ?? '');
+  }
+  headers.push('Content-Length', String(length));
+  req.rawHeaders.splice(0, req.rawHeaders.length, ...headers);
+  delete req.headers['content-encoding'];
+  delete req.headers['transfer-encoding'];
+  req.headers['content-length'] = String(length);
 }
 
 function forwardRawAnthropicRequest(
@@ -821,7 +845,9 @@ function forwardToAdapter(
     progressIntervalMs: number;
   },
   isLocalShutdown: () => boolean = () => false,
+  forwardBetas = false,
 ): Promise<void> {
+  const beta = req.headers['anthropic-beta'];
   return new Promise(resolve => {
     const startedAt = Date.now();
     let lastActivityAt = startedAt;
@@ -957,6 +983,9 @@ function forwardToAdapter(
           ? { 'x-claude-code-parent-agent-id': req.headers['x-claude-code-parent-agent-id'] }
           : {}),
         ...(lifecycle ? { 'x-relay-request-id': lifecycle.requestId } : {}),
+        ...(forwardBetas && beta !== undefined
+          ? { 'anthropic-beta': Array.isArray(beta) ? beta.join(',') : beta }
+          : {}),
       },
     }, upstreamRes => {
       adapterResponse = upstreamRes;
@@ -1362,6 +1391,30 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         return;
       }
 
+      // Claude Code sends WebSearch as its own request, on the main model unless a remote setting
+      // picks Haiku. Copilot does not run the search tool, so that request goes to Anthropic on
+      // the client's own Claude login, as Claude Code's Haiku search request would.
+      if (
+        route && parsed
+        && isGitHubCopilotUpstream({ providerId: route.providerId, baseUrl: route.upstreamUrl })
+        && carriesWebSearchTool(parsed as unknown as Record<string, unknown>)
+      ) {
+        const requested = typeof parsed.model === 'string' ? parsed.model : 'unknown';
+        parsed = { ...parsed, model: GITHUB_COPILOT_SEARCH_MODEL };
+        rawBody = Buffer.from(JSON.stringify(parsed));
+        replaceRequestBody(req, rawBody.length);
+        if (options.inferenceLogPath) {
+          writeInferenceWebSearchLog(options.inferenceLogPath, {
+            event: 'web_search_rerouted',
+            requestId,
+            modelId: requested,
+            provider: route.providerId ?? 'unknown',
+            reroutedTo: GITHUB_COPILOT_SEARCH_MODEL,
+          });
+        }
+        route = undefined;
+      }
+
       if (messagesEndpoint === 'messages' && options.inferenceLogPath) {
         const provider = route
           ? (route.providerId ?? route.aliasId.split(':')[1] ?? 'unknown')
@@ -1420,6 +1473,9 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
               }
             : undefined,
           () => shuttingDown,
+          // Copilot gates request fields such as `context_management` on the client's betas.
+          // The other routed upstreams have never been sent them on this path.
+          isGitHubCopilotUpstream({ providerId: route.providerId, baseUrl: route.upstreamUrl }),
         );
         return;
       }

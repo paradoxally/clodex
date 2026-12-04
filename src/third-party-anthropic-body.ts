@@ -43,6 +43,7 @@
 // scanner cannot tell those backends apart, so a compatible model loses the
 // constraint too; that is the trade the sanitizer module already makes.
 
+import { gitHubCopilotRequestBody, isGitHubCopilotUpstream } from './github-copilot.js';
 import { sanitizeToolSchema } from './tool-schema-sanitize.js';
 import { toolAdditionName } from './tool-search.js';
 
@@ -71,6 +72,9 @@ export function anthropicBodyForUpstream<T extends Record<string, unknown>>(
   upstream: AnthropicUpstream,
 ): T {
   if (isAnthropicFirstPartyUpstream(upstream)) return body;
+  // Copilot accepts `tool_addition` blocks and tool-schema patterns as Anthropic does, and removing
+  // the blocks would move the prompt-cache breakpoints they carry. It does not run the advisor.
+  if (isGitHubCopilotUpstream(upstream)) return gitHubCopilotRequestBody(stripAdvisorTool(body));
   return sanitizeToolSchemas(stripAdvisorTool(stripToolAdditions(body)));
 }
 

@@ -320,6 +320,14 @@ export async function fetchTemplateModels(
     }
   }
 
+  if (template.allowsBaseUrl && !template.allowsBaseUrl(baseUrl)) {
+    return {
+      models: [],
+      baseUrl: '',
+      error: `${template.name} does not accept the API base URL ${baseUrl}.`,
+    };
+  }
+
   // No template declares `static-seed` today, so this arm and
   // `materializeTemplateModel` are unreachable — kept deliberately, not
   // overlooked. `static-seed` is a member of ProviderModelSource, and deleting
@@ -337,7 +345,9 @@ export async function fetchTemplateModels(
 
   const headers: Record<string, string> = { Accept: 'application/json' };
   const trimmedApiKey = apiKey.trim();
-  if (template.npm === '@ai-sdk/anthropic') {
+  if (template.modelListHeaders) {
+    if (trimmedApiKey) Object.assign(headers, template.modelListHeaders(trimmedApiKey));
+  } else if (template.npm === '@ai-sdk/anthropic') {
     if (trimmedApiKey) headers['x-api-key'] = trimmedApiKey;
     headers['anthropic-version'] = '2023-06-01';
   } else if (trimmedApiKey) {
@@ -409,11 +419,13 @@ export async function fetchTemplateModels(
       // Failed to parse, use empty object
     }
 
-    const discovered = parseModelList(
-      json,
-      template.npm,
-      template.id === OPENCODE_GO_PROVIDER_ID,
-    );
+    const discovered = template.parseModels
+      ? template.parseModels(json)
+      : parseModelList(
+          json,
+          template.npm,
+          template.id === OPENCODE_GO_PROVIDER_ID,
+        );
     const models = applyTemplateModelMetadata(template, discovered);
     if (models.length === 0) {
       // An allowlist template can end up empty for two very different reasons,

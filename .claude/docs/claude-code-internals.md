@@ -830,6 +830,25 @@ every OpenAI-format route.
 with the stored key — rather than reason from the field names; three of those looked new and
 guilty and were neither.
 
+## WebSearch picks its model from a server flag (verified 2.1.332, darwin-arm64)
+
+The WebSearch tool sends its own request carrying the `web_search_20250305` server tool. Its model
+comes from `G=()=>{let J=w("tengu_plum_vx3",!1);return{useHaiku:J,model:J?bx():C.loopModel()}}`:
+with the `tengu_plum_vx3` feature flag on it is the small fast model (`claude-haiku-5-5`); with it
+off it is the session's main model. The flag is a remote GrowthBook value (cached in
+`~/.claude.json` under `cachedGrowthBookFeatures`) that falls back to off when it cannot be fetched,
+so a routed main model can receive the search request at any time. GitHub Copilot answers it `400
+{"error":{"message":"The use of the web search tool is not
+supported.","code":"unsupported_value"}}`. Measured through proxy mode with a Copilot main model:
+without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` the search went to `claude-haiku-5-5`; with it
+set, to the main model — inferred, not traced, to be the flag going unfetched.
+
+clodex therefore does not depend on the flag for Copilot. The proxy-mode MITM
+(`src/http-proxy/server.ts`) sends any request for a Copilot route that declares a `web_search_*`
+tool to Anthropic as `claude-haiku-5-5`, body otherwise untouched, on the client's own credentials.
+Endpoint mode has no Claude credential and refuses the request instead
+(`GITHUB_COPILOT_SEARCH_UNAVAILABLE`).
+
 ## Things that looked like clodex bugs and were not (not version-specific)
 
 - **"Concurrent subagents died at turn 2" was not unknown-model classification.** The agents' first

@@ -1416,6 +1416,201 @@ describe('selective HTTP proxy', () => {
     }
   }, 20_000);
 
+  it('sends a GitHub Copilot model\'s web search to Claude Haiku on the client\'s own login', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    const inferenceLogPath = join(testHome, 'copilot-search-inference.jsonl');
+    const atOrigin: Array<{ body: string; auth?: string; encoding?: string; length?: string; beta?: string }> = [];
+    const atAdapter: string[] = [];
+    const origin = https.createServer({ key: certificates.serverKey, cert: certificates.serverCert }, async (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      await once(req, 'end');
+      atOrigin.push({
+        body: Buffer.concat(chunks).toString(),
+        auth: req.headers.authorization,
+        encoding: req.headers['content-encoding'] as string | undefined,
+        length: req.headers['content-length'],
+        beta: req.headers['anthropic-beta'] as string | undefined,
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end('{"type":"message","content":[]}');
+    });
+    const originPort = await listen(origin);
+    const adapterServer = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      await once(req, 'end');
+      atAdapter.push(Buffer.concat(chunks).toString());
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end('{"type":"message","content":[]}');
+    });
+    const adapterPort = await listen(adapterServer);
+    const proxy = await startHttpProxy({
+      routes: [
+        {
+          aliasId: 'clodex:github-copilot:claude-haiku-5.5',
+          realModelId: 'claude-haiku-5.5',
+          displayName: 'Claude Haiku 5.5 (GitHub Copilot)',
+          upstreamUrl: 'https://copilot-api.acme.ghe.com',
+          apiKey: 'copilot-token',
+          modelFormat: 'anthropic',
+          providerId: 'github-copilot',
+        },
+        {
+          aliasId: 'clodex:groq:llama-3.3-70b',
+          realModelId: 'llama-3.3-70b-versatile',
+          displayName: 'Llama 3.3 70B (Groq)',
+          upstreamUrl: '',
+          apiKey: 'provider-key',
+          modelFormat: 'openai',
+          npm: '@ai-sdk/groq',
+          providerId: 'groq',
+        },
+      ],
+      modelAliases: [{ name: 'cp-haiku', routeId: 'clodex:github-copilot:claude-haiku-5.5', displayName: 'Claude Haiku 5.5' }],
+      adapterHandle: {
+        port: adapterPort,
+        token: 'adapter-local-token',
+        close: () => {
+          adapterServer.closeAllConnections();
+          adapterServer.close();
+        },
+      },
+      inferenceLogPath,
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+    });
+    const searchTool = { type: 'web_search_20260301', name: 'web_search', max_uses: 8 };
+    const send = async (payload: Record<string, unknown>, gzip = false): Promise<void> => {
+      const json = Buffer.from(JSON.stringify(payload));
+      const body = gzip ? gzipSync(json) : json;
+      const secure = await connectMitm(proxy.port, certificates.caCert);
+      secure.resume();
+      secure.write(Buffer.concat([Buffer.from([
+        'POST /v1/messages?beta=true HTTP/1.1',
+        'Host: api.anthropic.com',
+        'Authorization: Bearer subscription-oauth-token',
+        'anthropic-beta: web-search-2025-03-05',
+        'Content-Type: application/json',
+        ...(gzip ? ['Content-Encoding: gzip'] : []),
+        `Content-Length: ${body.length}`,
+        'Connection: close',
+        '',
+        '',
+      ].join('\r\n')), body]));
+      await once(secure, 'close');
+    };
+    const search = {
+      model: 'cp-haiku',
+      system: [{ type: 'text', text: 'search', cache_control: { type: 'ephemeral', scope: 'global' } }],
+      messages: [{ role: 'user', content: 'node version' }],
+      tools: [searchTool],
+      tool_choice: { type: 'tool', name: 'web_search' },
+    };
+    try {
+      await send(search);
+      await send(search, true);
+      await send({ model: 'cp-haiku', messages: [{ role: 'user', content: 'plain turn' }] });
+      await send({ model: 'clodex:groq:llama-3.3-70b', messages: [], tools: [searchTool] });
+
+      expect(atOrigin).toHaveLength(2);
+      for (const call of atOrigin) {
+        expect(JSON.parse(call.body)).toEqual({ ...search, model: 'claude-haiku-5-5' });
+        expect(call.auth).toBe('Bearer subscription-oauth-token');
+        expect(call.beta).toBe('web-search-2025-03-05');
+        expect(call.encoding).toBeUndefined();
+        expect(call.length).toBe(String(Buffer.byteLength(call.body)));
+      }
+      expect(atAdapter.map(body => JSON.parse(body).model)).toEqual(['cp-haiku', 'clodex:groq:llama-3.3-70b']);
+
+      const entries = readFileSync(inferenceLogPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      expect(entries.filter(entry => entry.event === 'web_search_rerouted')).toEqual([
+        expect.objectContaining({ modelId: 'cp-haiku', provider: 'github-copilot', reroutedTo: 'claude-haiku-5-5' }),
+        expect.objectContaining({ modelId: 'cp-haiku', provider: 'github-copilot', reroutedTo: 'claude-haiku-5-5' }),
+      ]);
+      const requests = entries.filter(entry => !entry.event);
+      expect(requests.slice(0, 2)).toEqual([
+        expect.objectContaining({ modelId: 'claude-haiku-5-5', provider: 'anthropic', route: 'passthrough' }),
+        expect.objectContaining({ modelId: 'claude-haiku-5-5', provider: 'anthropic', route: 'passthrough' }),
+      ]);
+    } finally {
+      await proxy.close();
+      origin.closeAllConnections();
+      origin.close();
+    }
+  });
+
+  it('hands the client\'s betas to the relay for a GitHub Copilot route only', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    const betasByModel = new Map<string, string | undefined>();
+    const adapterServer = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      await once(req, 'end');
+      const { model } = JSON.parse(Buffer.concat(chunks).toString()) as { model: string };
+      betasByModel.set(model, req.headers['anthropic-beta'] as string | undefined);
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end('{"type":"message","content":[]}');
+    });
+    const adapterPort = await listen(adapterServer);
+    const proxy = await startHttpProxy({
+      routes: [
+        {
+          aliasId: 'clodex:github-copilot:claude-haiku-5.5',
+          realModelId: 'claude-haiku-5.5',
+          displayName: 'Claude Haiku 5.5 (GitHub Copilot)',
+          upstreamUrl: 'https://copilot-api.acme.ghe.com',
+          apiKey: 'copilot-token',
+          modelFormat: 'anthropic',
+          providerId: 'github-copilot',
+        },
+        {
+          aliasId: 'clodex:groq:llama-3.3-70b',
+          realModelId: 'llama-3.3-70b-versatile',
+          displayName: 'Llama 3.3 70B (Groq)',
+          upstreamUrl: '',
+          apiKey: 'provider-key',
+          modelFormat: 'openai',
+          npm: '@ai-sdk/groq',
+          providerId: 'groq',
+        },
+      ],
+      adapterHandle: {
+        port: adapterPort,
+        token: 'adapter-local-token',
+        close: () => {
+          adapterServer.closeAllConnections();
+          adapterServer.close();
+        },
+      },
+      anthropicOrigin: 'https://127.0.0.1:9',
+      anthropicRejectUnauthorized: false,
+    });
+    try {
+      for (const model of ['clodex:github-copilot:claude-haiku-5.5', 'clodex:groq:llama-3.3-70b']) {
+        const body = JSON.stringify({ model, messages: [] });
+        const secure = await connectMitm(proxy.port, certificates.caCert);
+        secure.resume();
+        secure.write([
+          'POST /v1/messages HTTP/1.1',
+          'Host: api.anthropic.com',
+          'anthropic-beta: context-management-2025-06-27,effort-2025-11-24',
+          'Content-Type: application/json',
+          `Content-Length: ${Buffer.byteLength(body)}`,
+          'Connection: close',
+          '',
+          '',
+        ].join('\r\n') + body);
+        await once(secure, 'close');
+      }
+      expect(betasByModel.get('clodex:github-copilot:claude-haiku-5.5')).toBe('context-management-2025-06-27,effort-2025-11-24');
+      expect(betasByModel.has('clodex:groq:llama-3.3-70b')).toBe(true);
+      expect(betasByModel.get('clodex:groq:llama-3.3-70b')).toBeUndefined();
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it('routes exact relay models and short aliases while stripping Anthropic auth from the adapter hop', async () => {
     const certificates = ensureHttpProxyCertificates();
     const inferenceLogPath = join(testHome, 'relay-inference.jsonl');

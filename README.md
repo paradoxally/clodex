@@ -44,6 +44,7 @@ clodex claude                  # 5. launch Claude Code on an OpenAI model
 | OpenCode Go | API key | Community-supported — maintained by its contributor |
 | Custom OpenAI-compatible server (OpenRouter, vLLM, …) | API key, or none | Community-supported — maintained by its contributor |
 | Ollama Cloud | API key | Community-supported — maintained by its contributor |
+| GitHub Copilot (Claude models) | OpenCode's Copilot login | Community-supported — maintained by its contributor |
 
 **Community-supported** means the maintainer holds no account for that service,
 so it cannot be exercised against the live API here or debugged when the vendor
@@ -349,6 +350,7 @@ Two things worth knowing about the numbers:
 | *(none)* | Provider hub wizard |
 | `add` | Add OpenAI, OpenCode Go or Ollama Cloud with an API key, add a custom OpenAI-compatible server by base URL, or sign in with ChatGPT |
 | `auth openai` | Sign in with ChatGPT/Codex-plan OAuth (device code; `--browser` for workspaces that disable device codes) |
+| `auth github-copilot --from-opencode` | Reuse the GitHub Copilot login OpenCode holds (read-only), storing it in clodex's credential store |
 | `list` | Show configured providers |
 | `remove <id>` | Remove a provider by id |
 | `refresh-models [id]` | Update cached model lists |
@@ -368,6 +370,8 @@ this version header and are not hidden by this check. This check does not establ
 account's model entitlement.
 
 Providers supported: `openai` (API key, platform.openai.com), `openai-oauth` (ChatGPT/Codex plan), `opencode-go` (OpenCode Go API key), and `ollama-cloud` (Ollama Cloud API key). OpenCode Go exposes its Anthropic Messages, Chat Completions, and Responses models; only entries whose transport has been verified, live or against OpenCode's per-model endpoint table, are included. See [OpenCode Go provider](docs/opencode-go.md).
+
+GitHub Copilot (`github-copilot`) exposes a Copilot seat's Claude models over Copilot's own Anthropic Messages endpoint, paid from the seat's AI credits. clodex has no Copilot sign-in yet: `providers auth github-copilot --from-opencode` reuses OpenCode's. See [GitHub Copilot provider](docs/github-copilot.md).
 
 Ollama Cloud exposes a curated set of four Chat Completions models from `https://ollama.com/v1`; other models Ollama Cloud lists are hidden. See [Ollama Cloud provider](docs/ollama-cloud.md).
 

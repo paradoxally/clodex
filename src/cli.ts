@@ -86,6 +86,7 @@ import { installOutboundDispatcher } from './outbound-proxy.js';
 import { exitAfterDrain } from './process-exit.js';
 import { runInstallVscodeLauncherCommand } from './vscode-launcher.js';
 import { CHECKED_EDITORS_DESCRIPTION } from './editor-extension-version.js';
+import { isGitHubCopilotUpstream } from './github-copilot.js';
 const STARTER_CLAUDE_FLAGS = new Set(['--dry-run', '--trace', '--fast', '--endpoint', '--proxy', '--save-mode', '--help', '-h', '--version', '-v']);
 const CLODEX_LAUNCH_FLAGS = new Set(['--provider', '--model', '--context']);
 
@@ -1614,8 +1615,10 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
   const isOAuthAnthropic = selectedModel.modelFormat === 'anthropic' && activeProvider.authType === 'oauth';
   const requiresLocalCountEstimate = selectedModel.modelFormat === 'anthropic'
     && selectedModel.compatibility?.supportsCountTokens === false;
+  // Copilot needs its own headers and request strips, which only the relay applies.
   const usesAnthropicProxy = selectedModel.modelFormat === 'anthropic' &&
-    (isOAuthAnthropic || anonymousProvider || requiresLocalCountEstimate);
+    (isOAuthAnthropic || anonymousProvider || requiresLocalCountEstimate
+      || isGitHubCopilotUpstream({ providerId: activeProvider.id, baseUrl: selectedModel.baseUrl }));
 
   if (dryRun) {
     const formatDesc = usesAnthropicProxy

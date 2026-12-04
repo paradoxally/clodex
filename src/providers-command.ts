@@ -38,6 +38,8 @@ import {
 } from './registry/materialize.js';
 import { OAUTH_ACCOUNT_ENV } from './oauth-account-selection.js';
 import { loadPreferences } from './config.js';
+import { GITHUB_COPILOT_PROVIDER_ID } from './github-copilot.js';
+import { importGitHubCopilotFromOpenCode } from './github-copilot-opencode.js';
 import type { LocalProvider } from './types.js';
 import { readLiveServerRuntimeStates } from './server-runtime.js';
 import { isProviderConfiguredForTemplate } from './registry/resolve-template.js';
@@ -108,6 +110,7 @@ export function parseProvidersArgs(args: string[]): {
   removeId?: string;
   authMethod?: ProviderAuthMethod;
   authAccount?: string;
+  fromOpenCode?: boolean;
   error?: string;
 } {
   if (args.length === 0) return { subcommand: 'hub', showHelp: false };
@@ -125,11 +128,13 @@ export function parseProvidersArgs(args: string[]): {
     if (rest.length === 0) return { subcommand: 'auth', showHelp: true };
     let authMethod: ProviderAuthMethod | undefined;
     let authAccount: string | undefined;
+    let fromOpenCode = false;
     const positional: string[] = [];
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i]!;
       if (arg === '--native') authMethod = 'native';
       else if (arg === '--browser') authMethod = 'browser';
+      else if (arg === '--from-opencode') fromOpenCode = true;
       else if (arg === '--account') {
         const value = rest[i + 1];
         if (!value || value.startsWith('-')) {
@@ -146,7 +151,27 @@ export function parseProvidersArgs(args: string[]): {
     if (positional.length !== 1) {
       return { subcommand: 'auth', showHelp: false, error: 'Usage: clodex providers auth <id>' };
     }
-    return { subcommand: 'auth', showHelp: false, removeId: positional[0], authMethod, authAccount };
+    const id = positional[0]!;
+    if (fromOpenCode !== (id === GITHUB_COPILOT_PROVIDER_ID)) {
+      return {
+        subcommand: 'auth',
+        showHelp: false,
+        error: fromOpenCode
+          ? `--from-opencode imports a GitHub Copilot login: clodex providers auth ${GITHUB_COPILOT_PROVIDER_ID} --from-opencode`
+          : `GitHub Copilot signs in by importing OpenCode's login: clodex providers auth ${GITHUB_COPILOT_PROVIDER_ID} --from-opencode`,
+      };
+    }
+    if (fromOpenCode && (authMethod !== undefined || authAccount !== undefined)) {
+      return { subcommand: 'auth', showHelp: false, error: '--from-opencode takes no other auth options.' };
+    }
+    return {
+      subcommand: 'auth',
+      showHelp: false,
+      removeId: id,
+      authMethod,
+      authAccount,
+      ...(fromOpenCode ? { fromOpenCode } : {}),
+    };
   }
   if (first === 'remove') {
     if (rest.length === 0) return { subcommand: 'remove', showHelp: false, error: 'Usage: clodex providers remove <id>' };
@@ -172,11 +197,13 @@ ${pc.bold('Usage:')}
   clodex providers refresh-models [id]
   clodex providers auth openai
   clodex providers auth openai --browser
+  clodex providers auth github-copilot --from-opencode
 
 ${pc.bold('Subcommands:')}
   (none)      Provider hub wizard
   add         Add a built-in provider, a custom OpenAI-compatible server, or sign in with ChatGPT
-  auth        Sign in with ChatGPT/Codex-plan OAuth (device code, or --browser)
+  auth        Sign in with ChatGPT/Codex-plan OAuth (device code, or --browser), or reuse
+              OpenCode's GitHub Copilot login (--from-opencode)
   list        Show configured providers
   remove      Remove a provider by id
   refresh-models  Update cached model lists`;
@@ -451,6 +478,35 @@ async function runProvidersAuthWithCleanupState(
     p.log.error(err instanceof Error ? err.message : String(err));
     return 1;
   }
+}
+
+async function runGitHubCopilotImportWithCleanupState(
+  cleanupState: ProviderCommandCleanupState,
+): Promise<number> {
+  const spinner = p.spinner();
+  spinner.start('Importing OpenCode\'s GitHub Copilot login...');
+  let result: Awaited<ReturnType<typeof importGitHubCopilotFromOpenCode>>;
+  try {
+    result = await importGitHubCopilotFromOpenCode();
+  } catch (err) {
+    spinner.stop('Import failed');
+    p.log.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
+  if (!result.added || !result.provider) {
+    spinner.stop('Import failed');
+    p.log.error(result.error ?? 'Could not add GitHub Copilot.');
+    if (result.hint) p.log.info(result.hint);
+    reportCredentialCleanup(result.credentialCleanupPending ?? false, cleanupState, result.credentialCleanupReconciled);
+    return 1;
+  }
+  spinner.stop(`Imported GitHub Copilot (${result.baseUrl}) — ${result.modelCount ?? 0} Claude models, credential saved to the credential store.`);
+  for (const model of result.provider.modelsCache?.models ?? []) {
+    p.log.info(`clodex:${GITHUB_COPILOT_PROVIDER_ID}:${model.id}  ${model.name}`);
+  }
+  p.log.info(`Give them short names with: clodex models --alias cp-haiku=clodex:${GITHUB_COPILOT_PROVIDER_ID}:<model>`);
+  reportCredentialCleanup(result.credentialCleanupPending ?? false, cleanupState, result.credentialCleanupReconciled);
+  return 0;
 }
 
 export async function runProvidersAuth(providerId: string, method?: ProviderAuthMethod): Promise<number> {
@@ -1080,6 +1136,9 @@ export async function runProvidersCommand(args: string[]): Promise<number> {
     if (parsed.showHelp || !parsed.removeId) {
       console.log(providerAuthHelpText());
       return 0;
+    }
+    if (parsed.fromOpenCode) {
+      return runWithCredentialCleanup(state => runGitHubCopilotImportWithCleanupState(state));
     }
     return runWithCredentialCleanup(state =>
       runProvidersAuthWithCleanupState(parsed.removeId!, parsed.authMethod, state, parsed.authAccount));

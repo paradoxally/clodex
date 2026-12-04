@@ -1228,3 +1228,42 @@ describe('refreshProviderModels', () => {
     expect(result.reason).toMatch(/does not support a custom API base URL/i);
   });
 });
+
+describe('refreshProviderModels for GitHub Copilot', () => {
+  beforeEach(() => {
+    vi.mocked(fetchTemplateModels).mockReset();
+    vi.mocked(fetchAnthropicModels).mockReset();
+    vi.mocked(loadRegistryStrict).mockReset();
+    vi.mocked(saveRegistry).mockClear();
+  });
+
+  it('reads the Copilot catalog through its own template, not the Anthropic model list', async () => {
+    const registry: ProviderRegistry = {
+      schemaVersion: 1,
+      providers: [{
+        id: 'github-copilot',
+        templateId: 'github-copilot',
+        name: 'GitHub Copilot',
+        enabled: true,
+        authRef: 'keyring:provider:github-copilot',
+        authType: 'api',
+        api: { npm: '@ai-sdk/anthropic', url: 'https://api.githubcopilot.com' },
+        addedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    };
+    vi.mocked(loadRegistryStrict).mockReturnValue(registry);
+    vi.mocked(fetchTemplateModels).mockResolvedValue({
+      baseUrl: 'https://api.githubcopilot.com',
+      models: [{ id: 'claude-haiku-5.5', name: 'Claude Haiku 5.5', upstreamModelId: 'claude-haiku-5.5', modelFormat: 'anthropic' }],
+    });
+
+    const result = await refreshProviderModels('github-copilot', 'copilot-token', registry);
+
+    expect(result).toMatchObject({ ok: true });
+    expect(fetchAnthropicModels).not.toHaveBeenCalled();
+    const [template, key, url] = vi.mocked(fetchTemplateModels).mock.calls[0]!;
+    expect(template.id).toBe('github-copilot');
+    expect(key).toBe('copilot-token');
+    expect(url).toBe('https://api.githubcopilot.com');
+  });
+});

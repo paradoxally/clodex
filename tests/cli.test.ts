@@ -441,6 +441,52 @@ describe('main dispatch', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it('routes a GitHub Copilot model through the local relay rather than straight to Copilot', async () => {
+    vi.clearAllMocks();
+    const model = {
+      id: 'claude-haiku-5.5',
+      name: 'Claude Haiku 5.5',
+      family: 'claude-haiku-5.5',
+      brand: 'Anthropic',
+      modelFormat: 'anthropic' as const,
+      upstreamModelId: 'claude-haiku-5.5',
+      baseUrl: 'https://copilot-api.acme.ghe.com',
+    };
+    const provider = {
+      id: 'github-copilot',
+      name: 'GitHub Copilot',
+      apiKey: 'copilot-token',
+      authType: 'api' as const,
+      models: [model],
+    };
+    vi.mocked(fetchProviderCatalog).mockResolvedValue(Object.assign([provider], { blockedProviders: new Map() }));
+    vi.mocked(resolveLocalProviderApiKey).mockResolvedValue('copilot-token');
+    vi.mocked(startProxy).mockResolvedValue({ port: 43124, token: 'proxy-token', close: vi.fn() });
+    vi.mocked(launchClaude).mockResolvedValue(0);
+
+    const code = await runClaudeCommand(parseArgs([
+      'claude',
+      '--endpoint',
+      '--provider', 'github-copilot',
+      '--model', 'claude-haiku-5.5',
+    ]));
+
+    expect(code).toBe(0);
+    expect(startProxy).toHaveBeenCalledWith(
+      'https://copilot-api.acme.ghe.com',
+      'claude-haiku-5.5',
+      false,
+      undefined,
+      expect.objectContaining({ providerId: 'github-copilot', modelFormat: 'anthropic' }),
+      'copilot-token',
+    );
+    expect(launchClaude).toHaveBeenCalledWith(
+      expect.objectContaining({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:43124' }),
+      'claude-haiku-5.5',
+      [],
+    );
+  });
+
   it('keeps API-key Anthropic models with unset count_tokens capability direct and beta-gated', async () => {
     vi.clearAllMocks();
     const model = {
