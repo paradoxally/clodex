@@ -27,6 +27,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildModelMetadata } from '../src/model-metadata.js';
+import { parseGitHubCopilotModels } from '../src/registry/github-copilot-models.js';
 import {
   applyPatch,
   buildPatchModelConfig,
@@ -608,6 +610,53 @@ describe('buildDesiredPatchConfig', () => {
     expect(desired.config['clodex:openai:gpt-5.5']?.effort).toEqual({
       levels: ['low', 'medium', 'high'],
       defaultLevel: 'high',
+    });
+  });
+
+  it('gives a GitHub Copilot alias the effort levels its catalog row lists', () => {
+    const copilot = JSON.parse(
+      readFileSync(join(__dirname, 'fixtures', 'github-copilot-models.json'), 'utf8'),
+    );
+    const models = parseGitHubCopilotModels(copilot);
+    writeFileSync(
+      join(home, 'config.json'),
+      JSON.stringify({
+        favoriteModels: [
+          { providerId: 'github-copilot', modelId: 'claude-opus-5.5' },
+          { providerId: 'github-copilot', modelId: 'claude-haiku-4.5' },
+        ],
+        modelAliases: [{ name: 'cp-opus', providerId: 'github-copilot', modelId: 'claude-opus-5.5' }],
+      }),
+    );
+    writeFileSync(
+      join(home, 'providers.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        providers: [{
+          id: 'github-copilot',
+          templateId: 'github-copilot',
+          name: 'GitHub Copilot',
+          enabled: true,
+          authRef: 'env:COPILOT_TOKEN',
+          api: { npm: '@ai-sdk/anthropic', url: 'https://api.githubcopilot.com' },
+          modelsCache: { fetchedAt: '2026-12-04T00:00:00.000Z', models },
+          addedAt: '2026-12-04T00:00:00.000Z',
+        }],
+      }),
+    );
+
+    const desired = buildDesiredPatchConfig();
+
+    expect(desired.config['clodex:github-copilot:claude-opus-5.5']).toMatchObject({
+      alias: 'cp-opus',
+      effort: { levels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultLevel: 'high' },
+    });
+    expect(desired.config['clodex:github-copilot:claude-haiku-4.5']).toBeDefined();
+    expect(desired.config['clodex:github-copilot:claude-haiku-4.5']?.effort).toBeUndefined();
+    expect(buildModelMetadata().find(entry => entry.alias === 'cp-opus')?.effort).toEqual({
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default: 'high',
+      providerLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     });
   });
 
