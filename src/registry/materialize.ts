@@ -24,6 +24,7 @@ import {
   retainedOpenCodeGoTemplate,
 } from './resolve-template.js';
 import { classifyFreeStatus, isFreeStatus } from '../free-models.js';
+import { GITHUB_COPILOT_PROVIDER_ID, isGitHubCopilotBaseUrl } from '../github-copilot.js';
 import { OAUTH_ACCOUNT_ENV } from '../oauth-account-selection.js';
 
 export { OAUTH_ACCOUNT_ENV } from '../oauth-account-selection.js';
@@ -137,6 +138,10 @@ export function cachedModelToLocal(
   const npm = cached.npm ?? provider.api.npm ?? '';
   const apiUrl = resolveMaterializedApiUrl(cached, provider, npm);
   if (apiUrl === null) return null;
+  // Discovery checked this address, but the registry is a plain file: a Copilot route is built
+  // only for an address the stored login may reach, so an edited URL cannot receive its token.
+  if (provider.templateId === GITHUB_COPILOT_PROVIDER_ID
+    && !isGitHubCopilotBaseUrl(apiUrl, provider.api.enterpriseDomain)) return null;
   const endpoint = resolveEndpoint(npm, apiUrl);
   if (endpoint === null) return null;
 

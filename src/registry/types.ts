@@ -177,6 +177,8 @@ export interface RegistryProvider {
     id?: string;
     /** Static headers sent on every upstream request (e.g. a plan/auth-tracking header a custom endpoint requires). */
     headers?: Record<string, string>;
+    /** GitHub Enterprise domain a `github-copilot` login belongs to; the only `copilot-api.*` host it may reach. */
+    enterpriseDomain?: string;
   };
   modelsCache?: RegistryModelsCache;
   addedAt: string;

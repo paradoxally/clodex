@@ -5,6 +5,7 @@ import {
   normalizeRouteLookupId,
 } from './context-model-id.js';
 import { resolveProviderCredential } from './env.js';
+import { gitHubCopilotTokenRefresher } from './github-copilot-opencode.js';
 import {
   canonicalModelAliasName,
   describeModelAliasRejection,
@@ -47,7 +48,12 @@ export function localModelToRoute(lp: LocalProvider, model: LocalProviderModel):
             undefined,
             { rejectedAccessToken },
           )
-      : undefined,
+      : gitHubCopilotTokenRefresher({
+          providerId: lp.id,
+          baseUrl: model.baseUrl,
+          authRef: lp.authRef,
+          current: () => lp.apiKey,
+        }),
     oauthAccountId: lp.oauthAccountId,
     providerData: lp.providerData,
     headers: lp.headers,

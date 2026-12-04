@@ -10,6 +10,14 @@ import {
   openCodeGoSessionHeaders,
 } from './data/opencode-go-models.js';
 import {
+  GITHUB_COPILOT_API_VERSION,
+  GITHUB_COPILOT_DEFAULT_BASE_URL,
+  GITHUB_COPILOT_PROVIDER_ID,
+  GITHUB_COPILOT_PROVIDER_NAME,
+  isGitHubCopilotBaseUrl,
+} from './github-copilot.js';
+import { parseGitHubCopilotModels } from './registry/github-copilot-models.js';
+import {
   buildOllamaCloudModels,
   OLLAMA_CLOUD_COMPLETIONS_BASE_URL,
   OLLAMA_CLOUD_PROVIDER_ID,
@@ -21,6 +29,11 @@ export type ProviderModelSource = 'api-list' | 'static-seed' | 'manual-only';
 export type ProviderStaticModelPolicy = 'overlay' | 'allowlist';
 export type ProviderTemplateModel = Pick<CachedModel, 'id' | 'name'>
   & Partial<Omit<CachedModel, 'id' | 'name'>>;
+
+/** What a template's destination check may know beyond the URL. */
+export interface TemplateDestinationContext {
+  enterpriseDomain?: string;
+}
 
 export interface ProviderTemplate {
   id: string;
@@ -55,6 +68,15 @@ export interface ProviderTemplate {
    * an address the template did not declare.
    */
   verifyCredential?: (apiKey: string) => Promise<string | null>;
+  /** Replaces the default auth headers on the model-list request. */
+  modelListHeaders?: (apiKey: string) => Record<string, string>;
+  /** Reads a models endpoint whose answer is not an OpenAI-style list. */
+  parseModels?: (body: unknown) => CachedModel[];
+  /**
+   * Base URLs this provider's credential may be sent to. Checked before discovery puts the
+   * credential on the wire, so a hand-edited or imported address cannot redirect it.
+   */
+  allowsBaseUrl?: (baseUrl: string, destination: TemplateDestinationContext) => boolean;
   supported: boolean;
   addable?: boolean;
   hidden?: boolean;
@@ -233,6 +255,27 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
     get staticModels() { return buildOpenCodeGoModels(); },
     staticModelPolicy: 'allowlist',
     preserveModelPricing: true,
+    supported: true,
+  },
+  {
+    id: GITHUB_COPILOT_PROVIDER_ID,
+    name: GITHUB_COPILOT_PROVIDER_NAME,
+    authType: 'api',
+    npm: '@ai-sdk/anthropic',
+    defaultBaseUrl: GITHUB_COPILOT_DEFAULT_BASE_URL,
+    modelsPath: '/models',
+    signupUrl: 'https://github.com/features/copilot',
+    modelSource: 'api-list',
+    modelListHeaders: apiKey => ({
+      Authorization: `Bearer ${apiKey}`,
+      'X-GitHub-Api-Version': GITHUB_COPILOT_API_VERSION,
+    }),
+    parseModels: parseGitHubCopilotModels,
+    allowsBaseUrl: (baseUrl, { enterpriseDomain }) => isGitHubCopilotBaseUrl(baseUrl, enterpriseDomain),
+    preserveModelPricing: true,
+    // Signed in only by importing OpenCode's Copilot login (`providers auth github-copilot
+    // --from-opencode`); there is no key to paste.
+    addable: false,
     supported: true,
   },
   {

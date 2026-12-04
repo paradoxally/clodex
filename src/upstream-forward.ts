@@ -150,6 +150,19 @@ export interface RelayAnthropicOptions {
    * `upstreamHoldsThreads`.
    */
   anchorSafeMessageIds?: boolean;
+  /**
+   * Asked once, when the upstream rejects the request, for a corrected request to send instead.
+   * Null leaves the rejection as the answer. Never asked a second time, so a request can cost at
+   * most two upstream calls.
+   */
+  repairRejectedRequest?: (
+    status: number,
+    errorBody: string,
+    request: { body: Record<string, unknown>; inboundBeta?: string },
+  ) => { body: Record<string, unknown>; inboundBeta?: string; removed: string } | null;
+  onRequestRepaired?: (removed: string, status: number) => void;
+  /** Edits an upstream error body before the client sees it; the log keeps the original. */
+  rewriteErrorBody?: (status: number, body: string) => string;
 }
 
 /**
@@ -311,37 +324,59 @@ export async function relayAnthropicMessages(
   clientWantsStream: boolean,
   options: RelayAnthropicOptions = {},
 ): Promise<void> {
-  const doFetch = (key: string) => fetch(messagesUrl, {
+  const send = (key: string, sentBody: Record<string, unknown>, beta: string | undefined) => fetch(messagesUrl, {
     method: 'POST',
     headers: anthropicUpstreamHeaders(
       key,
       clientWantsStream,
-      options.inboundBeta,
+      beta,
       options.authType,
       options.claudeCodeSessionId,
       options.extraHeaders,
     ),
-    body: JSON.stringify(body),
+    body: JSON.stringify(sentBody),
     signal: options.signal,
   });
+  const doFetch = (key: string) => send(key, body, options.inboundBeta);
 
   let upstreamRes: Response;
+  let currentKey = apiKey;
   try {
     const retryResult = await fetchWithOAuthRetry(apiKey, doFetch, options.refreshToken);
     upstreamRes = retryResult.response;
+    currentKey = retryResult.apiKey;
     if (retryResult.refreshed) options.onTokenRefreshed?.(retryResult.apiKey);
   } catch (err) {
     throw new UpstreamUnreachableError(err);
   }
 
+  let rejectedBody: string | undefined;
+  if (!upstreamRes.ok && options.repairRejectedRequest) {
+    rejectedBody = await upstreamRes.text();
+    const repaired = options.repairRejectedRequest(upstreamRes.status, rejectedBody, {
+      body,
+      inboundBeta: options.inboundBeta,
+    });
+    if (repaired) {
+      options.log?.(`anthropic upstream ${upstreamRes.status}: resending once without ${repaired.removed}`);
+      options.onRequestRepaired?.(repaired.removed, upstreamRes.status);
+      try {
+        upstreamRes = await send(currentKey, repaired.body, repaired.inboundBeta);
+      } catch (err) {
+        throw new UpstreamUnreachableError(err);
+      }
+      rejectedBody = undefined;
+    }
+  }
+
   if (!upstreamRes.ok) {
-    const errBody = await upstreamRes.text();
+    const errBody = rejectedBody ?? await upstreamRes.text();
     options.log?.(`anthropic upstream ${upstreamRes.status}: ${errBody}`);
     options.onUpstreamError?.(upstreamRes.status, errBody);
     res.writeHead(upstreamRes.status, {
       'Content-Type': upstreamRes.headers.get('content-type') || 'application/json',
     });
-    res.end(errBody);
+    res.end(options.rewriteErrorBody?.(upstreamRes.status, errBody) ?? errBody);
     return;
   }
 

@@ -156,7 +156,9 @@ These bite from outside the subsystem that owns them, so they live here rather t
 
 - **The proxy-mode MITM forwards request bodies unrewritten** so responses echo the exact model id
   the client sent. Substituting the canonical id made patched/alias ids miss their window config,
-  auto-compact never fired, and agents died with "Prompt is too long". Keep it that way.
+  auto-compact never fired, and agents died with "Prompt is too long". Keep it that way. The one
+  exception: a web-search request for a GitHub Copilot route goes to Anthropic as
+  `claude-haiku-5-5`, because Copilot cannot run the tool (`docs/github-copilot.md`).
 
   **Keep the invariant; do not reuse the mechanism that used to be written here.** The claim that
   Claude Code reads its window from the response `model` field does not hold in 2.1.261, and

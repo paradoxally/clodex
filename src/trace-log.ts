@@ -218,6 +218,16 @@ export interface InferenceRouteUnavailableLogEntry {
   statusCode: number;
 }
 
+export interface InferenceRequestRepairLogEntry {
+  requestId?: string;
+  modelId: string;
+  provider: string;
+  route: 'passthrough';
+  statusCode: number;
+  /** The field path or beta names the upstream rejected; never request content. */
+  removed: string;
+}
+
 export type InferenceResponseLifecycleEvent =
   | 'translation_dispatched'
   | 'translation_started'
@@ -568,6 +578,49 @@ export function writeInferenceResponseErrorLog(
     ...(entry.isRetryable !== undefined ? { isRetryable: entry.isRetryable } : {}),
     ...(entry.attemptCount !== undefined ? { attemptCount: entry.attemptCount } : {}),
     ...(includeContent ? { errorContent: compactLogValueWithMarker(entry.errorContent!, RESPONSE_ERROR_MAX) } : {}),
+  }));
+}
+
+export interface InferenceWebSearchLogEntry {
+  event: 'web_search_rerouted' | 'web_search_refused';
+  requestId?: string;
+  /** The model the client asked for. */
+  modelId: string;
+  provider: string;
+  /** The model the search was sent to instead, when it was rerouted. */
+  reroutedTo?: string;
+}
+
+/** Append a web search request that clodex sent somewhere other than its routed model, or refused. */
+export function writeInferenceWebSearchLog(path: string, entry: InferenceWebSearchLogEntry): void {
+  writeSecureLogLine(path, JSON.stringify({
+    timestamp: new Date().toISOString(),
+    event: entry.event,
+    ...(entry.requestId ? { requestId: compactLogValue(entry.requestId, 100) } : {}),
+    modelId: compactLogValue(entry.modelId),
+    provider: compactLogValue(entry.provider, 200),
+    ...(entry.reroutedTo ? { reroutedTo: compactLogValue(entry.reroutedTo, 200) } : {}),
+  }));
+}
+
+/**
+ * Append an upstream rejection that clodex repaired by resending without the field or beta it
+ * named. Always written: each entry is a request shape the client sends and the upstream does not
+ * know, which belongs in the provider's fixed strip list.
+ */
+export function writeInferenceRequestRepairLog(
+  path: string,
+  entry: InferenceRequestRepairLogEntry,
+): void {
+  writeSecureLogLine(path, JSON.stringify({
+    timestamp: new Date().toISOString(),
+    event: 'upstream_request_repaired',
+    ...(entry.requestId ? { requestId: compactLogValue(entry.requestId, 100) } : {}),
+    modelId: compactLogValue(entry.modelId),
+    provider: compactLogValue(entry.provider, 200),
+    route: entry.route,
+    statusCode: entry.statusCode,
+    removed: compactLogValue(entry.removed, 300),
   }));
 }
 

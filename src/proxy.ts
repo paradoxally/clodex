@@ -21,6 +21,7 @@ import {
   resetTraceLog,
   writeInferenceResponseLifecycleLog,
   writeInferenceResponseErrorLog,
+  writeInferenceWebSearchLog,
   writeWebSocketDiagnosticLog,
 } from './trace-log.js';
 import {
@@ -66,6 +67,12 @@ import { withResponsesWebSocketDiagnosticContext } from './oauth/responses-webso
 import { isOpenCodeGoModel, openCodeGoSessionHeaders } from './data/opencode-go-models.js';
 import { getOpenCodeGoLimitHeaders, refreshOpenCodeGoUsage } from './opencode-go-usage.js';
 import { anthropicBodyForUpstream, isAnthropicFirstPartyUpstream } from './third-party-anthropic-body.js';
+import {
+  GITHUB_COPILOT_SEARCH_UNAVAILABLE,
+  logGitHubCopilotRepair,
+  refusesGitHubCopilotSearch,
+  withGitHubCopilotRelay,
+} from './github-copilot.js';
 import { hidesThinkingText } from './thinking-display.js';
 import { resolveContextWindow } from './context-window.js';
 import { listenTcpServer } from './listener-ready.js';
@@ -528,8 +535,9 @@ export async function startProxyCatalog(
         );
         const targetUrl = `${upstreamUrl}/v1/messages/count_tokens`;
         const isOAuth = routeAuthType === 'oauth';
+        const upstream = { providerId: route.providerId, baseUrl: upstreamUrl };
         try {
-          await relayAnthropicMessages(res, targetUrl, forwardBody, apiKey, false, {
+          await relayAnthropicMessages(res, targetUrl, forwardBody, apiKey, false, withGitHubCopilotRelay({
             inboundBeta,
             authType: routeAuthType,
             log: message => plog(message),
@@ -537,7 +545,11 @@ export async function startProxyCatalog(
             refreshToken: route.refreshToken,
             onTokenRefreshed: refreshed => { route.apiKey = refreshed; },
             signal: clientAbort.signal,
-          });
+          }, upstream, forwardBody, logGitHubCopilotRepair(inferenceLogPath, {
+            requestId: relayRequestId,
+            modelId: String(originalModel),
+            provider: route.providerId ?? 'unknown',
+          })));
         } catch (err) {
           if (clientDisconnected(clientAbort.signal)) return;
           const message = err instanceof UpstreamUnreachableError ? err.message : String(err);
@@ -570,6 +582,19 @@ export async function startProxyCatalog(
       // Forward raw Anthropic body (with real model id) directly to the upstream.
       // No translation needed — the upstream speaks Anthropic natively.
       if (route.modelFormat === 'anthropic') {
+        if (refusesGitHubCopilotSearch({ providerId: route.providerId, baseUrl: upstreamUrl }, anthropicBody as unknown as Record<string, unknown>)) {
+          plog(() => `web search refused: route=${route.realModelId} has no Claude login to reroute it to`);
+          if (inferenceLogPath) {
+            writeInferenceWebSearchLog(inferenceLogPath, {
+              event: 'web_search_refused',
+              requestId: relayRequestId,
+              modelId: String(originalModel),
+              provider: route.providerId ?? 'unknown',
+            });
+          }
+          anthropicError(res, 400, GITHUB_COPILOT_SEARCH_UNAVAILABLE);
+          return;
+        }
         const betaHeaderRaw = req.headers['anthropic-beta'];
         const inboundBeta = Array.isArray(betaHeaderRaw) ? betaHeaderRaw.join(',') : betaHeaderRaw;
         const forwardBody = anthropicBodyForUpstream(
@@ -615,7 +640,7 @@ export async function startProxyCatalog(
           ? getOpenCodeGoLimitHeaders(apiKey, message => plog(message))
           : undefined;
         try {
-          await relayAnthropicMessages(res, targetUrl, forwardBody, apiKey, clientWantsStream, {
+          await relayAnthropicMessages(res, targetUrl, forwardBody, apiKey, clientWantsStream, withGitHubCopilotRelay({
             inboundBeta: effectiveBeta,
             authType: routeAuthType,
             log: message => plog(message),
@@ -653,7 +678,11 @@ export async function startProxyCatalog(
                   errorContent,
                 })
               : undefined,
-          });
+          }, { providerId: route.providerId, baseUrl: upstreamUrl }, forwardBody, logGitHubCopilotRepair(inferenceLogPath, {
+            requestId: relayRequestId,
+            modelId: String(originalModel),
+            provider: route.providerId ?? 'unknown',
+          })));
         } catch (err) {
           if (clientDisconnected(clientAbort.signal)) return;
           const message = err instanceof UpstreamUnreachableError ? err.message : String(err);
