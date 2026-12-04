@@ -32,7 +32,7 @@ clodex claude                  # 5. launch Claude Code on an OpenAI model
 1. **Install** — puts the `clodex` command on your PATH.
 2. **Sign in** — opens ChatGPT in your browser and asks you to approve **clodex** as a connected app. clodex registers as its own app (not as the Codex CLI), so it shows up in your ChatGPT settings, where you can review its usage and disconnect it at any time. The token is stored in your OS credential store. The sign-in needs a browser on the same machine, because ChatGPT redirects back to `127.0.0.1`. (API-key users: `clodex providers add` instead. Already signed in with the older Codex sign-in? See [Moving from the Codex sign-in](#moving-from-the-codex-sign-in).)
 3. **Pick models** — an interactive manager for favorites (max 20) and short aliases like `sol` so you do not need to type the long names. Favorites drive the `/model` switch menu, proxy-mode routing, and the patcher.
-4. **Patch** *(optional but recommended for proxy mode)* — bakes your favorites and aliases into the Claude Code binary so they pass model validation, appear in `/model`, and report their real context windows. Re-run after each `claude` update; `clodex patch --restore` undoes it. This step is required if you want to use clodex-routed models as subagents via the Agent tool.
+4. **Patch** *(optional but recommended for proxy mode)* — teaches the Claude Code binary to read your favorites and aliases at startup, so they pass model validation, appear in `/model`, and report their real context windows. Later model changes need only a new Claude Code session. Re-run after each `claude` update; `clodex patch --restore` undoes it. This step is required if you want to use clodex-routed models as subagents via the Agent tool.
 5. **Launch** — starts Claude Code bridged to the model you choose.
 
 ## Supported providers
@@ -165,7 +165,7 @@ Launch Claude Code bridged to configured model providers. Unrecognized flags (an
 | `--fast` | Request fast mode (`service_tier=priority`) on ChatGPT-plan routes (`chatgpt` or `openai-oauth`); equivalent to `CLODEX_SERVICE_TIER=fast` |
 | `--provider <id>` | Endpoint mode only: boot provider id of a configured provider (e.g. `chatgpt`, `openai`, `openai-oauth`, `opencode-go`, `ollama-cloud`, or `custom-<name>`); with `--model`, skips the wizard |
 | `--model <id>` | Endpoint mode only: boot model id; with `--provider`, skips the wizard |
-| `--context <model=stop>` | Use a different share of a model's context window for this launch only; never saved. Reaches Claude Code through the exported catalog, so a binary patched by `clodex patch` keeps its baked window until the stop is saved and the patch re-run |
+| `--context <model=stop>` | Use a different share of a model's context window for this launch only; never saved. Reaches Claude Code through the exported catalog, so a binary patched by `clodex patch` keeps the saved window until the stop is saved with `--save` and a new session starts |
 | `--help`, `--version` | Help / version |
 
 Notes:
@@ -242,7 +242,9 @@ On Windows, when Claude Code was installed with `npm install -g`, the `claude` o
 
 `clodex patch` also stops the hook banner flashing. Every hook Claude Code runs — even one that finishes in 20 ms — makes the spinner line read `running PreToolUse hook` for a frame or two. A patched binary hides that line until a hook has actually been running for half a second, so a quick hook never paints it and a hook that genuinely blocks for a second still shows it. Nothing to configure.
 
-The patch map is built from your favorites and aliases; context windows come from provider metadata. A pristine per-version backup is kept — recorded against the install it was made for, so a machine with two installs of one Claude Code version restores each from its own bytes — and a manifest (`~/.clodex/patch-state.json`) makes re-runs no-ops until your config or Claude Code version changes — then the binary is restored first and re-patched fresh. `clodex claude` checks patch freshness at launch and offers to re-patch (a non-blocking notice when not interactive). Re-run `clodex patch` after every `claude` update.
+A patched Claude Code reads its clodex models at startup from `~/.clodex/claude-runtime.json` (under `$CLODEX_HOME` when that is set): your favorites and aliases, their context windows from provider metadata, and their effort levels. clodex rewrites that file whenever you change favorites, aliases or providers, so a change shows up in the next Claude Code session without patching again. Only enabled providers' models go in it: `clodex providers disable <id>` hides a provider's models from `/model` and the Agent tool, keeping its sign-in, and `clodex providers enable <id>` brings them back. If the file is missing or damaged, Claude Code starts with its own models only. A running `clodex server` keeps the providers it started with until you restart it, so a model whose provider was disabled after the server started still routes there until then.
+
+A pristine per-version backup is kept — recorded against the install it was made for, so a machine with two installs of one Claude Code version restores each from its own bytes — and a manifest (`~/.clodex/patch-state.json`) makes re-runs no-ops until the clodex patch itself or your Claude Code version changes — then the binary is restored first and re-patched fresh. `clodex claude` checks patch freshness at launch and offers to re-patch (a non-blocking notice when not interactive). Re-run `clodex patch` after every `claude` update.
 
 If an editor has the Claude Code extension installed at a different version from the Claude Code `clodex patch` just patched — the extension and the CLI update independently, so they can end up on different versions — `clodex patch` warns and prints the commands that align them (for example `npm install -g @anthropic-ai/claude-code@2.1.276` then `clodex patch` for a global npm install, or `claude install 2.1.276` for a native install; any other install, such as Claude Code's own `~/.claude/local` install or a project's `node_modules`, is named with its path so you can update it with the tool that installed it). An editor launching Claude Code through `clodex-claude` runs the patched install only when the two builds match, so until then its model picker drops the clodex models. The editors checked are VS Code, VS Code Insiders, the VS Code remote server (`~/.vscode-server`), VSCodium, Cursor and Windsurf, each in its default extensions directory under your home; nothing is printed when none of them has the extension. The check compares version numbers only, so no warning does not prove the builds match, and it never modifies the extension directory.
 
@@ -370,8 +372,8 @@ Two things worth knowing about the numbers:
   Code assumes anyway, but that number is a guess, not a measurement — so
   `clodex models --context <model>=1m --save` raises it instead of being clamped back
   down to the guess. Clamping still applies in full wherever a window *is* published,
-  by the provider or by clodex's own catalog. If the model is already baked into a
-  patched binary, re-run `clodex patch` so it picks the new window up. Set this model up
+  by the provider or by clodex's own catalog. A patched Claude Code picks the new
+  window up in its next session. Set this model up
   before this version? Run `clodex providers refresh-models <provider>` once — an older
   clodex stored the guess as if the server had published it, and until you refresh it is
   indistinguishable from a real limit and still clamps.
@@ -391,6 +393,8 @@ Two things worth knowing about the numbers:
 | `auth github-copilot --from-opencode` | Reuse the GitHub Copilot login OpenCode holds (read-only), storing it in clodex's credential store |
 | `list` | Show configured providers |
 | `remove <id>` | Remove a provider by id |
+| `disable <id>` | Hide a provider's models from clodex and from a patched Claude Code's `/model` and Agent tool, keeping its sign-in. A new Claude Code session applies it |
+| `enable <id>` | Show a disabled provider's models again |
 | `refresh-models [id]` | Update cached model lists |
 
 For models of the deprecated `openai-oauth` provider that use Responses-Lite (the catalog's `use_responses_lite` flag), refresh

@@ -1,9 +1,11 @@
 import {
   modelPickerOption,
+  RUNTIME_PATCH_MARKERS,
   type PatchScriptModelConfig,
   type PatchScriptModelEntry,
   type PatchSiteResult,
 } from './patch-transforms.js';
+import { CLAUDE_RUNTIME_EXPRESSION } from './claude-runtime-reader.js';
 
 /**
  * Version of the proof set below, folded into the patch config hash ONLY while local patches are
@@ -112,13 +114,58 @@ function effortProofPattern(marker: string): RegExp {
   );
 }
 
+/**
+ * What each model-carrying site writes in runtime mode (`applyClodexPatches` `runtime`), whole: a
+ * local patch must keep the native members beside the lookup as well as the lookup itself.
+ */
+function runtimeSitePatterns(): Record<string, RegExp> {
+  const rt = (field: string) => escapeRegex(CLAUDE_RUNTIME_EXPRESSION) + '\\.' + field;
+  const m = (marker: string) => escapeRegex(marker);
+  const lookup = (variable: string, marker: string, field: string, result: string) => new RegExp(
+    m(marker) + 'var ' + variable + '=\\(?' + rt(field) + '\\)?\\[String\\([\\w$]+\\|\\|""\\)\\.trim\\(\\)\\.toLowerCase\\(\\)\\];'
+    + 'if\\(' + variable + '!==void 0\\)return ' + result + ';',
+  );
+  const append = (marker: string) => new RegExp(
+    m(marker) + rt('pickerOptions') + '\\.forEach\\(function\\(_o\\)\\{if\\(![\\w$]+\\.some\\(function\\(_i\\)\\{return _i\\.value===_o\\.value\\}\\)\\)'
+    + '[\\w$]+\\.push\\(\\{value:_o\\.value,label:_o\\.label,description:_o\\.description\\}\\)\\}\\)',
+  );
+  const identities = (marker: string) => ',' + m(marker) + '\\.\\.\\.' + rt('identities') + '\\]';
+  return {
+    'PATCH 1: Agent tool model enum': new RegExp(
+      '(?:\\.enum|model:[A-Za-z_$][\\w$]*)\\(\\["sonnet","opus","haiku"(?:,"[^"]+")*' + identities(RUNTIME_PATCH_MARKERS.agentEnum)
+      + '\\)\\.optional\\(\\)\\.describe\\(|model:[A-Za-z_$][\\w$]*\\(\\[\\.\\.\\.[A-Za-z_$][\\w$]*' + identities(RUNTIME_PATCH_MARKERS.agentEnum)
+      + '\\)\\.optional\\(\\)\\.describe\\(`Optional model override for this agent',
+    ),
+    'PATCH 3: known-alias validator list': new RegExp(
+      '\\["sonnet","opus","haiku","fable"(?:,"[^"]+")*,"opusplan"(?:,"[^"]+")*' + identities(RUNTIME_PATCH_MARKERS.knownAliases),
+    ),
+    'PATCH 4: Agent tool model description': new RegExp(
+      '\\$\\{' + m(RUNTIME_PATCH_MARKERS.agentModels) + rt('agentModelHint') + '\\}`',
+    ),
+    'PATCH 5: model picker options': append(RUNTIME_PATCH_MARKERS.picker),
+    'PATCH 6: alias resolver switch': new RegExp(
+      'case"best":\\{[^{}]*\\}' + m(RUNTIME_PATCH_MARKERS.aliasResolver) + 'case\\(typeof ([\\w$]+)=="string"&&'
+      + rt('aliases') + '\\[\\1\\]===1\\?\\1:NaN\\):return \\1;',
+    ),
+    'PATCH 7: per-model context window': lookup('_ccw', RUNTIME_PATCH_MARKERS.contextWindow, 'contextWindows', '_ccw'),
+    'PATCH 8a: effort capability': lookup('_ccv', RUNTIME_PATCH_MARKERS.effort, 'effort', '_ccv'),
+    'PATCH 8b: xhigh effort capability': lookup('_ccv', RUNTIME_PATCH_MARKERS.xhighEffort, 'xhighEffort', '_ccv'),
+    'PATCH 8c: max effort capability': lookup('_ccv', RUNTIME_PATCH_MARKERS.maxEffort, 'maxEffort', '_ccv'),
+    'PATCH 9: default effort': lookup('_cce', RUNTIME_PATCH_MARKERS.defaultEffort, 'defaultEffort', '_cce'),
+    'PATCH 11: catalog picker options': append(RUNTIME_PATCH_MARKERS.catalogPicker),
+  };
+}
+
 export function captureBuiltInPatchProofs(
   source: string,
   config: PatchScriptModelConfig,
   results: PatchSiteResult[],
+  options: { runtime?: boolean } = {},
 ): BuiltInPatchProof[] {
   const proofs: BuiltInPatchProof[] = [];
+  const runtimePatterns = options.runtime ? runtimeSitePatterns() : {};
   const addPattern = (name: string, pattern: RegExp): void => {
+    if (runtimePatterns[name]) return;
     if (protectsResult(results, name)) {
       proofs.push(capturePattern(source, name, pattern));
     }
@@ -227,6 +274,25 @@ export function captureBuiltInPatchProofs(
     'PATCH 10: child network environment',
     /\/\*ccpatch:child-network-env\*\/let _clodexChildEnv=process\.env,[\s\S]*?catch\(_clodexError\)\{\}\}/,
   );
+
+  for (const [name, pattern] of Object.entries(runtimePatterns)) {
+    if (protectsResult(results, name)) proofs.push(capturePattern(source, name, pattern));
+  }
+  // PATCH 7 writes this second lookup only on a bundle whose resolver is split (2.1.325+).
+  if (
+    options.runtime
+    && protectsResult(results, 'PATCH 7: per-model context window')
+    && source.includes(RUNTIME_PATCH_MARKERS.contextCredits)
+  ) {
+    proofs.push(capturePattern(
+      source,
+      'PATCH 7: per-model context window (credits clamp)',
+      new RegExp(
+        escapeRegex(RUNTIME_PATCH_MARKERS.contextCredits) + 'if\\(\\(' + escapeRegex(CLAUDE_RUNTIME_EXPRESSION)
+        + '\\.contextWindows\\)\\[String\\([\\w$]+\\.model\\|\\|""\\)\\.trim\\(\\)\\.toLowerCase\\(\\)\\]!==void 0\\)return!1;',
+      ),
+    ));
+  }
 
   return proofs;
 }

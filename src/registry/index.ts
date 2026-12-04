@@ -16,5 +16,6 @@ export { localProviderToRegistry } from './convert.js';
 export { loadRegistryProviders, loadRegistryProvidersSync } from './load.js';
 export {
   removeProviderFromRegistry,
+  setProviderEnabled,
   toggleProviderEnabled,
 } from './crud.js';

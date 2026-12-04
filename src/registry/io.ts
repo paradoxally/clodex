@@ -37,6 +37,7 @@ import {
   migrateActiveOAuthAccountStorage,
 } from './oauth-account-storage.js';
 import { isValidProviderId } from './validate.js';
+import { notifyClodexStateSaved } from '../state-saved.js';
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
@@ -706,6 +707,7 @@ export function saveRegistry(registry: ProviderRegistry, path = getProvidersPath
       }
     }
   }
+  notifyClodexStateSaved();
 }
 
 export function emptyRegistry(): ProviderRegistry {

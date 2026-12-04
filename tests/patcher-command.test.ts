@@ -34,6 +34,7 @@ import {
   resolveClaudeBinaryForPatch,
 } from '../src/patcher.js';
 import { installProvenancePath, readInstallProvenance } from '../src/patch-backup.js';
+import { RUNTIME_PATCH_MARKERS } from '../src/patch-transforms.js';
 import { HOOK_BANNER_ANCHORS } from './fixtures/claude-bundle.js';
 import { LEGACY_LAUNCHERS, NATIVE_LAUNCHERS } from './helpers/npm-launchers.js';
 
@@ -133,6 +134,17 @@ const backupFiles = () => (existsSync(tweakccDir) ? readdirSync(tweakccDir).sort
 /** What the backup's own provenance record says about one install, if anything. */
 const provenanceFor = (backup: string, install: string) =>
   readInstallProvenance(installProvenancePath(backup, install));
+/** The model list a patched binary reads at startup. */
+const runtimeFile = () => JSON.parse(readFileSync(join(clodexHome, 'claude-runtime.json'), 'utf8'));
+/**
+ * Make the next `clodex patch` re-patch. A favorites change no longer does, because the patched
+ * bytes do not depend on favorites; a manifest whose hash no longer matches still does.
+ */
+function markPatchStale(): void {
+  const manifestPath = getPatchManifestPath();
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  writeFileSync(manifestPath, JSON.stringify({ ...manifest, configHash: 'stale' }));
+}
 
 /** Install path a native claude uses: versioned file + stable ~/.local/bin symlink. */
 function installClaude(version: string, bundle = PRISTINE_BUNDLE): string {
@@ -251,9 +263,8 @@ describe('runPatchCommand unknown context window warning', () => {
   // The harness saves a favorite with no provider registry behind it, so the
   // favorite carries no window metadata — which is exactly the state that produces
   // this warning. Naming no remedy left the user with a 200k window and nothing to
-  // do about it; both halves of the remedy matter, because a saved stop does not
-  // reach an already-patched binary until `clodex patch` runs again.
-  it('names the command that sets a window and says to re-run the patch', async () => {
+  // do about it.
+  it('names the command that sets a window and says a new session picks it up', async () => {
     installClaude('2.1.220');
 
     expect(await runPatchCommand({})).toBe(0);
@@ -262,7 +273,38 @@ describe('runPatchCommand unknown context window warning', () => {
     expect(warning).toContain('clodex:openai-oauth:gpt-5.6-sol');
     expect(warning).toContain('Claude Code will assume the 200k default');
     expect(warning).toContain('clodex models --context <model=stop> --save');
-    expect(warning).toContain('re-run `clodex patch`');
+    expect(warning).toContain('then start a new Claude Code session');
+  });
+
+  it('says nothing about a disabled provider\'s model, which Claude Code never lists', async () => {
+    installClaude('2.1.220');
+    writeFileSync(join(clodexHome, 'providers.json'), JSON.stringify({
+      schemaVersion: 1,
+      providers: [{
+        id: 'parked',
+        templateId: 'openai',
+        name: 'Parked',
+        enabled: false,
+        authRef: 'env:PARKED_KEY',
+        api: { npm: '@ai-sdk/openai' },
+        modelsCache: { fetchedAt: '2026-12-01T00:00:00.000Z', models: [{ id: 'no-window', name: 'No Window' }] },
+        addedAt: '2026-12-01T00:00:00.000Z',
+      }],
+    }));
+    writeFileSync(join(clodexHome, 'config.json'), JSON.stringify({
+      favoriteModels: [
+        { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+        { providerId: 'parked', modelId: 'not-in-its-cache' },
+      ],
+      modelAliases: [{ name: 'sol', providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+    }));
+
+    expect(await runPatchCommand({})).toBe(0);
+
+    const warnings = logs.filter(line => line.startsWith('warn: No context window metadata'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('clodex:openai-oauth:gpt-5.6-sol');
+    expect(runtimeFile().claude.identities).toEqual(['sol']);
   });
 });
 
@@ -288,7 +330,7 @@ describe('runPatchCommand version resolution', () => {
 
     // The install is still 2.1.220 — not overwritten with 2.1.215's bytes.
     expect(versionOf(real)).toBe('2.1.220');
-    expect(bundleOf(real)).toContain('"sol"');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
     expect(readFileSync(olderBackup)).toEqual(olderBackupBytes);
 
     const manifest = readPatchManifest();
@@ -315,7 +357,7 @@ describe('runPatchCommand version resolution', () => {
 
     expect(await runPatchCommand({})).toBe(0);
 
-    expect(bundleOf(real)).toContain('"sol"');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
     expect(logs.join('\n')).toMatch(/Could not read .* as a Bun module table/);
     expect(logs.join('\n')).toMatch(/the cause is this read, not a changed anchor/);
   });
@@ -480,7 +522,7 @@ describe('runPatchCommand npm launcher resolution', () => {
       expect(await runPatchCommand({})).toBe(0);
 
       // The program was patched...
-      expect(bundleOf(program)).toContain('"sol"');
+      expect(bundleOf(program)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
       // ...and the launchers were not touched at all.
       expect(readFileSync(launchers.sh)).toEqual(launcherBytes.sh);
       expect(readFileSync(launchers.cmd)).toEqual(launcherBytes.cmd);
@@ -787,7 +829,7 @@ describe('runPatchCommand npm launcher resolution', () => {
     const real = installClaude('2.1.220', `${PRISTINE_BUNDLE}\nexec "/opt/real/claude" "$@"`);
 
     expect(await runPatchCommand({})).toBe(0);
-    expect(bundleOf(real)).toContain('"sol"');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
     expect(readPatchManifest()?.binaryPath).toBe(real);
   });
 });
@@ -799,14 +841,14 @@ describe('runPatchCommand local patches', () => {
       export default [{
         id: 'example-site',
         apply(source, { marker }) {
-          if (!source.includes('/*ccpatch:effort*/')) throw new Error('built-ins missing');
+          if (!source.includes('/*ccpatch:rt-effort*/')) throw new Error('built-ins missing');
           return source + '\\n' + marker + 'example-change';
         },
       }];
     `);
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
-    expect(bundleOf(real)).toContain('/*ccpatch:effort*/');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.effort);
     expect(bundleOf(real)).toContain('/*clodex-local:example-site*/example-change');
     expect(JSON.parse(readFileSync(join(clodexHome, 'config.json'), 'utf8'))).toMatchObject({
       localPatchesEnabled: true,
@@ -854,7 +896,7 @@ describe('runPatchCommand local patches', () => {
     `);
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
-    expect(bundleOf(real)).toContain('model:F([...dmi,"sol"])');
+    expect(bundleOf(real)).toContain('model:F([...dmi,/*ccpatch:rt-agent-enum*/...');
     expect(bundleOf(real)).toContain('/*clodex-local:hoisted-site*/hoisted-change');
     expect(logs.join('\n')).not.toMatch(/could not capture built-in postconditions/);
   });
@@ -872,7 +914,7 @@ describe('runPatchCommand local patches', () => {
     expect(bundleOf(real)).toContain('/*clodex-local:removable-site*/');
 
     expect(await runPatchCommand({ localPatches: false })).toBe(0);
-    expect(bundleOf(real)).toContain('/*ccpatch:effort*/');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.effort);
     expect(bundleOf(real)).not.toContain('/*clodex-local:');
     expect(JSON.parse(readFileSync(join(clodexHome, 'config.json'), 'utf8'))).toMatchObject({
       localPatchesEnabled: false,
@@ -895,7 +937,7 @@ describe('runPatchCommand local patches', () => {
     `);
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
-    expect(bundleOf(real)).toContain('/*ccpatch:effort*/');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.effort);
     expect(bundleOf(real)).not.toContain('/*clodex-local:');
     expect(logs.join('\n')).toMatch(/SKIP\s+LOCAL first.*rolled back/);
     expect(logs.join('\n')).toMatch(/FAIL\s+LOCAL fails/);
@@ -954,7 +996,7 @@ describe('runPatchCommand local patches', () => {
     const real = installClaude('2.1.220');
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
-    expect(bundleOf(real)).toContain('/*ccpatch:effort*/');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.effort);
     expect(logs.join('\n')).toMatch(/FAIL\s+LOCAL PATCH SET/);
     expect(logs.join('\n')).toContain(join(clodexHome, 'local-patches.mjs'));
   });
@@ -984,18 +1026,21 @@ describe('runPatchCommand local patches', () => {
       export default [{
         id: 'damages-built-in',
         apply(source, { marker }) {
-          return source.replace('"fable","sol"', '"sol"') + '\\n' + marker;
+          return source.replace('"fable",/*ccpatch:rt-agent-enum*/', '/*ccpatch:rt-agent-enum*/') + '\\n' + marker;
         },
       }];
     `);
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
-    expect(bundleOf(real)).toContain('.enum(["sonnet","opus","haiku","fable","sol"])');
+    expect(bundleOf(real)).toContain('.enum(["sonnet","opus","haiku","fable",/*ccpatch:rt-agent-enum*/...');
     expect(bundleOf(real)).not.toContain('/*clodex-local:damages-built-in*/');
     expect(logs.join('\n')).toMatch(/FAIL\s+LOCAL PATCH SET.*changed built-in patch sites/);
   });
 
-  it('publishes built-ins when a local proof cannot be captured', async () => {
+  // A baked patch proved each alias by its own resolver case, so a native case of the same name
+  // left that proof uncapturable and dropped every local patch. The runtime patch proves one case
+  // for every alias, which a native case beside it does not disturb.
+  it('runs local patches when the bundle already resolves an alias name natively', async () => {
     const bundle = PRISTINE_BUNDLE.replace(
       'case"best":{return "opus"}default:return null',
       'case"best":{return "opus"}case"sol":return "native";default:return null',
@@ -1003,16 +1048,16 @@ describe('runPatchCommand local patches', () => {
     const real = installClaude('2.1.220', bundle);
     writeFileSync(join(clodexHome, 'local-patches.mjs'), `
       export default [{
-        id: 'must-not-run',
+        id: 'runs-alongside',
         apply(source, { marker }) { return source + '\\n' + marker; },
       }];
     `);
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
-    expect(bundleOf(real)).toContain('/*ccpatch:effort*/');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.effort);
     expect(bundleOf(real)).toContain('case"sol":return "native";');
-    expect(bundleOf(real)).not.toContain('/*clodex-local:must-not-run*/');
-    expect(logs.join('\n')).toMatch(/FAIL\s+LOCAL PATCH SET.*postconditions/);
+    expect(bundleOf(real)).toContain('/*clodex-local:runs-alongside*/');
+    expect(logs.join('\n')).not.toMatch(/FAIL\s+LOCAL PATCH SET/);
   });
 
   it('injects an alias whose name collides with an unrelated switch elsewhere in the bundle', async () => {
@@ -1038,7 +1083,8 @@ describe('runPatchCommand local patches', () => {
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
     // The alias reaches the resolver...
-    expect(bundleOf(real)).toContain('case"union":return "union";');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.aliasResolver);
+    expect(runtimeFile().claude.aliases).toEqual(['union']);
     // ...the unrelated switch is untouched...
     expect(bundleOf(real)).toContain('case"union":return d.options.map(walk);');
     // ...and the local patch set still runs, which is what the dropped case cost.
@@ -1070,7 +1116,8 @@ describe('runPatchCommand local patches', () => {
     `);
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
-    expect(bundleOf(real)).toContain('case"orbit":return "orbit";');
+    expect(bundleOf(real)).toMatch(/case"best":\{return "opus"\}\/\*ccpatch:rt-alias-resolver\*\//);
+    expect(runtimeFile().claude.aliases).toEqual(['orbit']);
     expect(bundleOf(real)).toContain('/*clodex-local:runs-alongside*/');
     expect(logs.join('\n')).not.toMatch(/FAIL\s+LOCAL PATCH SET/);
   });
@@ -1097,9 +1144,8 @@ describe('runPatchCommand local patches', () => {
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
     const patched = bundleOf(real);
-    for (const name of names) {
-      expect(patched.split(`case"${name}":return "${name}";`).length - 1).toBe(1);
-    }
+    expect(patched.split(RUNTIME_PATCH_MARKERS.aliasResolver).length - 1).toBe(1);
+    expect(runtimeFile().claude.aliases).toEqual(names);
     expect(patched).toContain('/*clodex-local:runs-alongside*/');
     expect(logs.join('\n')).not.toMatch(/FAIL\s+LOCAL PATCH SET/);
   });
@@ -1110,7 +1156,7 @@ describe('runPatchCommand local patches', () => {
       export default [{
         id: 'adjacent-site',
         apply(source, { marker }) {
-          const close = 'Additional custom models: sol.' + String.fromCharCode(96) + ')';
+          const close = '.agentModelHint}' + String.fromCharCode(96) + ')';
           return source.replace(close, close + marker + 'adjacent-change');
         },
       }];
@@ -1130,16 +1176,16 @@ describe('runPatchCommand local patches', () => {
         id: 'moves-marker',
         apply(source, { marker }) {
           const damaged = source.replace(
-            /\\/\\*ccpatch:effort\\*\\/var _ccv=.*?if\\(_ccv!==void 0\\)return _ccv;/,
+            /\\/\\*ccpatch:rt-effort\\*\\/var _ccv=.*?if\\(_ccv!==void 0\\)return _ccv;/,
             '',
           );
-          return damaged + '\\n/*ccpatch:effort*/\\n' + marker;
+          return damaged + '\\n/*ccpatch:rt-effort*/\\n' + marker;
         },
       }];
     `);
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
-    expect(bundleOf(real)).toMatch(/\/\*ccpatch:effort\*\/var _ccv=/);
+    expect(bundleOf(real)).toMatch(/\/\*ccpatch:rt-effort\*\/var _ccv=/);
     expect(bundleOf(real)).not.toContain('/*clodex-local:moves-marker*/');
     expect(logs.join('\n')).toMatch(/FAIL\s+LOCAL PATCH SET.*changed built-in patch sites/);
   });
@@ -1173,9 +1219,8 @@ describe('runPatchCommand with several saved aliases for one model', () => {
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
     const published = bundleOf(real);
-    for (const name of ['sol', 'sol61', 'luna']) {
-      expect(published).toContain(`case"${name}":return "${name}";`);
-    }
+    expect(published).toContain(RUNTIME_PATCH_MARKERS.aliasResolver);
+    expect(runtimeFile().claude.aliases).toEqual(['sol', 'sol61', 'luna']);
     expect(published).toContain('/*clodex-local:harmless*/harmless-change');
     expect(logs.join('\n')).not.toMatch(/FAIL\s+LOCAL PATCH SET/);
     expect(logs).toContainEqual(
@@ -1183,16 +1228,16 @@ describe('runPatchCommand with several saved aliases for one model', () => {
     );
   });
 
-  // The edit keeps `case"sol61":` in place, so re-running the resolver patch over the local
-  // output is a no-op and cannot catch it. Only a proof of that alias's own case can.
-  it('rolls back a local patch that redirects only the second alias of a model', async () => {
+  // The edit keeps the marker and the lookup in place, so re-running the resolver patch over the
+  // local output is a no-op and cannot catch it. Only a proof of the whole case can.
+  it('rolls back a local patch that sends every alias to one model', async () => {
     const real = installClaude('2.1.220');
     saveTwoAliasesForOneModel();
     writeFileSync(join(clodexHome, 'local-patches.mjs'), `
       export default [{
-        id: 'redirects-sol61',
+        id: 'redirects-aliases',
         apply(source, { marker }) {
-          return source.replace('case"sol61":return "sol61";', 'case"sol61":return "sol";')
+          return source.replace(']===1?x:NaN):return x;', ']===1?x:NaN):return "sol";')
             + '\\n' + marker;
         },
       }];
@@ -1200,10 +1245,89 @@ describe('runPatchCommand with several saved aliases for one model', () => {
 
     expect(await runPatchCommand({ localPatches: true })).toBe(0);
     const published = bundleOf(real);
-    expect(published).toContain('case"sol61":return "sol61";');
-    expect(published).not.toContain('case"sol61":return "sol";');
-    expect(published).not.toContain('/*clodex-local:redirects-sol61*/');
+    expect(published).toContain(']===1?x:NaN):return x;');
+    expect(published).not.toContain(']===1?x:NaN):return "sol";');
+    expect(published).not.toContain('/*clodex-local:redirects-aliases*/');
     expect(logs.join('\n')).toMatch(/FAIL\s+LOCAL PATCH SET.*changed built-in patch sites/);
+  });
+});
+
+describe('runPatchCommand with the runtime model list', () => {
+  it('keeps the previous list and fails when the registry cannot be read', async () => {
+    installClaude('2.1.220');
+    expect(await runPatchCommand({})).toBe(0);
+    const before = readFileSync(join(clodexHome, 'claude-runtime.json'), 'utf8');
+    writeFileSync(join(clodexHome, 'providers.json'), '{"schemaVersion":1,"providers":[');
+
+    expect(await runPatchCommand({})).toBe(1);
+
+    expect(readFileSync(join(clodexHome, 'claude-runtime.json'), 'utf8')).toBe(before);
+    expect(logs).toContainEqual(expect.stringMatching(
+      /^error: Could not update .*claude-runtime\.json.*could not read .*providers\.json .*kept the previous/,
+    ));
+  });
+
+  it('writes the model list the patched binary reads', async () => {
+    installClaude('2.1.220');
+
+    expect(await runPatchCommand({})).toBe(0);
+
+    expect(runtimeFile().claude.aliases).toEqual(['sol']);
+    expect(runtimeFile().claude.identities).toEqual(['sol']);
+    expect(logs).toContainEqual(expect.stringMatching(
+      /^success: Patched claude 2\.1\.220: 1 model, 1 alias, 0 context windows\. It reads them from .*claude-runtime\.json at startup/,
+    ));
+  });
+
+  it('leaves the binary byte-identical when favorites change, and updates the list instead', async () => {
+    const real = installClaude('2.1.220');
+    expect(await runPatchCommand({})).toBe(0);
+    const patchedBytes = readFileSync(real);
+    const manifest = readPatchManifest();
+
+    writeFileSync(join(clodexHome, 'config.json'), JSON.stringify({
+      favoriteModels: [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
+      modelAliases: [{ name: 'luna', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
+    }));
+    expect(await runPatchCommand({})).toBe(0);
+
+    expect(readFileSync(real)).toEqual(patchedBytes);
+    expect(readPatchManifest()).toEqual(manifest);
+    expect(runtimeFile().claude.aliases).toEqual(['luna']);
+    expect(logs).toContainEqual(expect.stringMatching(
+      /already patched with the current model config — updated its model list \(1 model, 1 alias, 0 context windows\)/,
+    ));
+  });
+
+  it('produces the same bytes from two patches with different favorites', async () => {
+    const real = installClaude('2.1.220');
+    expect(await runPatchCommand({})).toBe(0);
+    const first = readFileSync(real);
+
+    writeFileSync(join(clodexHome, 'config.json'), JSON.stringify({
+      favoriteModels: [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
+      modelAliases: [{ name: 'luna', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
+    }));
+    markPatchStale();
+    expect(await runPatchCommand({})).toBe(0);
+
+    expect(readFileSync(real)).toEqual(first);
+  });
+
+  it('refreshes the list on launch without blocking it', async () => {
+    installClaude('2.1.220');
+    expect(await runPatchCommand({})).toBe(0);
+    writeFileSync(join(clodexHome, 'config.json'), JSON.stringify({
+      favoriteModels: [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
+      modelAliases: [{ name: 'luna', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
+    }));
+
+    await runLaunchPatchCheck({ agentStdout: true });
+    expect(runtimeFile().claude.aliases).toEqual(['luna']);
+
+    writeFileSync(join(clodexHome, 'config.json'), JSON.stringify({ favoriteModels: [] }));
+    await runLaunchPatchCheck({ agentStdout: true, dryRun: true });
+    expect(runtimeFile().claude.aliases).toEqual(['luna']);
   });
 });
 
@@ -1213,18 +1337,15 @@ describe('runPatchCommand pristine backup safety', () => {
     const pristineBytes = readFileSync(real);
     expect(await runPatchCommand({})).toBe(0);
     const firstPass = bundleOf(real);
+    const readsBefore = hoisted.readContentCalls.length;
 
-    // Config change → stale-config → repatch. The bundle must come from the
-    // pristine backup, so the second pass equals a fresh patch of the new config.
-    writeFileSync(join(clodexHome, 'config.json'), JSON.stringify({
-      favoriteModels: [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
-      modelAliases: [{ name: 'luna', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
-    }));
+    // Stale → repatch. The bundle must come from the pristine backup, not from the
+    // patched binary, so the second pass equals the first.
+    markPatchStale();
     expect(await runPatchCommand({})).toBe(0);
 
-    expect(bundleOf(real)).not.toBe(firstPass);
-    expect(bundleOf(real)).toContain('"luna"');
-    expect(bundleOf(real)).not.toContain('"sol"');
+    expect(bundleOf(real)).toBe(firstPass);
+    expect(hoisted.readContentCalls.slice(readsBefore)).not.toContain(real);
     expect(readFileSync(readPatchManifest()!.backupPath)).toEqual(pristineBytes);
   });
 
@@ -1236,10 +1357,7 @@ describe('runPatchCommand pristine backup safety', () => {
 
     // Corrupt the stored pristine bytes, then force a repatch.
     writeFileSync(backup, 'truncated garbage');
-    writeFileSync(join(clodexHome, 'config.json'), JSON.stringify({
-      favoriteModels: [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
-      modelAliases: [{ name: 'luna', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
-    }));
+    markPatchStale();
 
     expect(await runPatchCommand({})).toBe(1);
     expect(readFileSync(real)).toEqual(patchedBytes);
@@ -1342,7 +1460,7 @@ describe('runPatchCommand legacy backup compatibility', () => {
     const manifest = readPatchManifest()!;
     expect(manifest.backupPath).toMatch(/claude-2\.1\.220-[0-9a-f]{16}\.orig$/);
     expect(readFileSync(manifest.backupPath)).toEqual(pristineBytes);
-    expect(bundleOf(real)).toContain('"sol"');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
 
     // BOTH names are attributed. The legacy file is deliberately left on disk for
     // `tweakcc --restore` and older clodex, so an unattributed one would be the one
@@ -1380,7 +1498,7 @@ describe('runPatchCommand legacy backup compatibility', () => {
     expect(hoisted.readContentCalls).toHaveLength(1);
     // ...and it read the candidate, never the live binary.
     expect(hoisted.readContentCalls[0]).not.toBe(real);
-    expect(bundleOf(real)).toContain('"sol"');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
   });
 
   it('re-seeds from a content-addressed backup when the live binary turns out to be patched', async () => {
@@ -1399,7 +1517,7 @@ describe('runPatchCommand legacy backup compatibility', () => {
     expect(await runPatchCommand({})).toBe(0);
 
     expect(versionOf(real)).toBe('2.1.220');
-    expect(bundleOf(real)).toContain('"sol"');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
     // The stale patch is gone: the candidate came from the backup, not the binary.
     expect(bundleOf(real)).not.toContain('/*ccpatch:ctx*/var _ccw=({})[""]');
     expect(readPatchManifest()!.backupPath).toBe(backup);
@@ -1419,7 +1537,7 @@ describe('runPatchCommand legacy backup compatibility', () => {
 
     expect(await runPatchCommand({})).toBe(0);
     expect(versionOf(real)).toBe('2.1.220');
-    expect(bundleOf(real)).toContain('"sol"');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
     // Restored from the legacy pristine bytes, so the stale patch is gone.
     expect(bundleOf(real)).not.toContain('/*ccpatch:ctx*/var _ccw=({})[""]');
   });
@@ -2089,7 +2207,7 @@ describe('runPatchCommand backup directory integrity', () => {
     // The squatter was overwritten with the bytes its name asserts.
     expect(readFileSync(canonical)).toEqual(pristineBytes);
     expect(readPatchManifest()!.backupPath).toBe(canonical);
-    expect(bundleOf(real)).toContain('"sol"');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
   });
 
   it('leaves no half-written temp file in the backup directory', async () => {
@@ -2097,6 +2215,6 @@ describe('runPatchCommand backup directory integrity', () => {
     expect(await runPatchCommand({})).toBe(0);
     // Backups are published temp-then-rename, so no `.tmp-*` may survive.
     expect(backupFiles().filter(name => name.includes('.tmp-'))).toEqual([]);
-    expect(bundleOf(real)).toContain('"sol"');
+    expect(bundleOf(real)).toContain(RUNTIME_PATCH_MARKERS.agentEnum);
   });
 });

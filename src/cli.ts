@@ -89,7 +89,9 @@ import {
   reportSkippedHttpProxyFavorites,
   startConfiguredHttpProxy,
 } from './http-proxy/index.js';
-import { runPatchCommand, runLaunchPatchCheck } from './patcher.js';
+import { runPatchCommand, runLaunchPatchCheck, refreshClaudeRuntimeFile } from './patcher.js';
+import { onClodexStateSaved } from './state-saved.js';
+import { getClaudeRuntimePath } from './claude-runtime.js';
 import { installOutboundDispatcher } from './outbound-proxy.js';
 import { exitAfterDrain } from './process-exit.js';
 import { runInstallVscodeLauncherCommand } from './vscode-launcher.js';
@@ -695,11 +697,14 @@ ${pc.bold('Behavior:')}
   second, so a hook that finishes in milliseconds never makes the spinner
   line flash.
 
-  The patch map is built automatically from your clodex favorites and aliases
-  (clodex models); context windows come from provider metadata. A pristine
-  per-version backup is kept, and a manifest (~/.clodex/patch-state.json)
-  makes re-runs no-ops until your config or Claude Code version changes —
-  then the binary is restored first and re-patched fresh.
+  A patched Claude Code reads its clodex models at startup from
+  ~/.clodex/claude-runtime.json: your favorites and aliases (clodex models)
+  from enabled providers, with context windows from provider metadata.
+  clodex rewrites that file whenever they change, so a change needs a new
+  Claude Code session, not a re-patch. A pristine per-version backup is
+  kept, and a manifest (~/.clodex/patch-state.json) makes re-runs no-ops
+  until the clodex patch or your Claude Code version changes — then the
+  binary is restored first and re-patched fresh.
 
   Local patches execute after the built-ins as an all-or-none set. Enabling
   them executes trusted JavaScript from local-patches.mjs with your full user
@@ -1770,6 +1775,18 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
   return exitCode;
 }
 
+/** Keeps the runtime file a patched Claude Code reads in step with every save this process makes. */
+function refreshClaudeRuntimeFileOrWarn(): void {
+  try {
+    refreshClaudeRuntimeFile();
+  } catch (err) {
+    console.error(pc.dim(
+      `clodex: could not update ${getClaudeRuntimePath()} (${err instanceof Error ? err.message : String(err)}); `
+      + 'Claude Code keeps the model list it last read.',
+    ));
+  }
+}
+
 export async function main(args: string[] = process.argv.slice(2)): Promise<number> {
   // Pin clodex's fetch calls to HTTP/1.1 so Node 26 cannot retain a destroyed
   // HTTP/2 session, while still honoring HTTP_PROXY/HTTPS_PROXY/NO_PROXY.
@@ -1783,6 +1800,8 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
     printHelp(rootHelpText());
     return 1;
   }
+
+  if (!parsed.dryRun) onClodexStateSaved(refreshClaudeRuntimeFileOrWarn);
 
   // The registry layer does not read configuration, so saved stops are handed to it
   // once here. Session overrides from --context are applied on top and never saved.

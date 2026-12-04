@@ -13,6 +13,7 @@ import bundledCache from '../data/models-dev-cache.json';
 import { getAppHome } from '../paths.js';
 import { cancelOnExit } from '../process-exit.js';
 import { normalizeModelIdCandidates } from './pricing.js';
+import { notifyClodexStateSaved } from '../state-saved.js';
 
 export const MODELS_DEV_API_URL = 'https://models.dev/api.json';
 const FETCH_TIMEOUT_MS = 15_000;
@@ -141,6 +142,7 @@ function writeModelsDevCache(path: string, data: ModelsDevCacheFile): void {
     // best-effort
   }
   invalidateModelsDevCache();
+  notifyClodexStateSaved();
 }
 
 export function getUserModelsDevCachePath(): string {
