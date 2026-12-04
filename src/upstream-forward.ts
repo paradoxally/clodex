@@ -161,6 +161,8 @@ export interface RelayAnthropicOptions {
     request: { body: Record<string, unknown>; inboundBeta?: string },
   ) => { body: Record<string, unknown>; inboundBeta?: string; removed: string } | null;
   onRequestRepaired?: (removed: string, status: number) => void;
+  /** Edits an upstream error body before the client sees it; the log keeps the original. */
+  rewriteErrorBody?: (status: number, body: string) => string;
 }
 
 /**
@@ -374,7 +376,7 @@ export async function relayAnthropicMessages(
     res.writeHead(upstreamRes.status, {
       'Content-Type': upstreamRes.headers.get('content-type') || 'application/json',
     });
-    res.end(errBody);
+    res.end(options.rewriteErrorBody?.(upstreamRes.status, errBody) ?? errBody);
     return;
   }
 

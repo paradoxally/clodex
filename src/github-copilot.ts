@@ -300,7 +300,33 @@ export function withGitHubCopilotRelay(
     anchorSafeMessageIds: true,
     repairRejectedRequest: repairGitHubCopilotRejection,
     onRequestRepaired: onRepaired,
+    rewriteErrorBody: withGitHubCopilotLoginHint,
   };
+}
+
+export const GITHUB_COPILOT_LOGIN_HINT =
+  'clodex: GitHub Copilot rejected the saved login. If this keeps happening, sign in to Copilot in '
+  + 'OpenCode again, then run: clodex providers auth github-copilot --from-opencode';
+
+/**
+ * A 401 that reaches the client has already been retried with any newer login OpenCode held, so
+ * it says how to replace the saved one. Copilot also answers an occasional 401 that a plain retry
+ * clears, hence "if this keeps happening".
+ */
+export function withGitHubCopilotLoginHint(status: number, body: string): string {
+  if (status !== 401) return body;
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === 'string') {
+      return JSON.stringify({ ...parsed, error: { ...parsed.error, message: `${parsed.error.message} (${GITHUB_COPILOT_LOGIN_HINT})` } });
+    }
+    if (isRecord(parsed) && typeof parsed.message === 'string') {
+      return JSON.stringify({ ...parsed, message: `${parsed.message} (${GITHUB_COPILOT_LOGIN_HINT})` });
+    }
+  } catch {
+    // Not JSON: append the hint as text.
+  }
+  return `${body.trimEnd()}\n${GITHUB_COPILOT_LOGIN_HINT}`;
 }
 
 /** Report a repair to the server's output and, when there is one, the inference log. */

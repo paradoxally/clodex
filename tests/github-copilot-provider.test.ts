@@ -6,7 +6,9 @@ import { parseGitHubCopilotModels } from '../src/registry/github-copilot-models.
 import { fetchTemplateModels } from '../src/registry/fetch-template-models.js';
 import { getTemplateById, listSupportedTemplates } from '../src/provider-templates.js';
 import {
+  gitHubCopilotTokenRefresher,
   importGitHubCopilotFromOpenCode,
+  refreshGitHubCopilotFromOpenCode,
   openCodeDatabasePath,
   parseOpenCodeCopilotCredential,
   readOpenCodeCopilotLogin,
@@ -215,5 +217,46 @@ describe('providers auth --from-opencode', () => {
     expect(parseProvidersArgs(['auth', 'github-copilot']).error).toContain('--from-opencode');
     expect(parseProvidersArgs(['auth', 'github-copilot', '--from-opencode', '--browser']).error).toContain('no other auth options');
     expect(parseProvidersArgs(['auth', 'openai'])).not.toHaveProperty('fromOpenCode');
+  });
+});
+
+describe('refreshing a rejected Copilot token from OpenCode', () => {
+  const target = { authRef: 'keyring:provider:github-copilot', baseUrl: 'https://copilot-api.acme.ghe.com' };
+  const login = (token: string, baseUrl = target.baseUrl) => vi.fn(async () => ({ token, baseUrl }));
+
+  it('saves and returns a newer token OpenCode holds for the same seat', async () => {
+    const save = vi.fn(async () => true);
+    await expect(refreshGitHubCopilotFromOpenCode(target, 'gho_OLD', { read: login('gho_NEW'), save })).resolves.toBe('gho_NEW');
+    expect(save).toHaveBeenCalledWith(target.authRef, 'gho_NEW');
+  });
+
+  it('gives up when OpenCode has the same token, another seat, or nothing', async () => {
+    const save = vi.fn(async () => true);
+    await expect(refreshGitHubCopilotFromOpenCode(target, 'gho_OLD', { read: login('gho_OLD'), save })).resolves.toBeNull();
+    await expect(refreshGitHubCopilotFromOpenCode(target, 'gho_OLD', { read: login('gho_NEW', 'https://api.githubcopilot.com'), save })).resolves.toBeNull();
+    await expect(refreshGitHubCopilotFromOpenCode(target, 'gho_OLD', { read: vi.fn(async () => { throw new Error('no db'); }), save })).resolves.toBeNull();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('still uses the newer token when saving it fails', async () => {
+    const save = vi.fn(async () => { throw new Error('keychain locked'); });
+    await expect(refreshGitHubCopilotFromOpenCode(target, 'gho_OLD', { read: login('gho_NEW'), save })).resolves.toBe('gho_NEW');
+  });
+
+  it('reads OpenCode once for rejections that arrive together', async () => {
+    const read = login('gho_NEW');
+    const save = vi.fn(async () => true);
+    const results = await Promise.all([1, 2, 3].map(() => refreshGitHubCopilotFromOpenCode(target, 'gho_OLD', { read, save })));
+    expect(results).toEqual(['gho_NEW', 'gho_NEW', 'gho_NEW']);
+    expect(read).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('is offered only to a Copilot model with a stored credential', async () => {
+    const copilot = { providerId: 'github-copilot', baseUrl: target.baseUrl, authRef: target.authRef, current: () => 'gho_NOW' };
+    const refresher = gitHubCopilotTokenRefresher(copilot)!;
+    await expect(refresher()).resolves.toBe('gho_NOW');
+    expect(gitHubCopilotTokenRefresher({ ...copilot, authRef: undefined })).toBeUndefined();
+    expect(gitHubCopilotTokenRefresher({ ...copilot, providerId: 'opencode-go', baseUrl: 'https://opencode.ai/zen/go' })).toBeUndefined();
   });
 });

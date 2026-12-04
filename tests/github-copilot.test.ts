@@ -3,6 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  GITHUB_COPILOT_LOGIN_HINT,
+  withGitHubCopilotLoginHint,
   carriesWebSearchTool,
   refusesGitHubCopilotSearch,
   gitHubCopilotBaseUrlFor,
@@ -374,5 +376,18 @@ describe('carriesWebSearchTool', () => {
     expect(refusesGitHubCopilotSearch(GO, search)).toBe(false);
     expect(refusesGitHubCopilotSearch(ANTHROPIC, search)).toBe(false);
     expect(refusesGitHubCopilotSearch(COPILOT, { tools: [] })).toBe(false);
+  });
+});
+
+describe('withGitHubCopilotLoginHint', () => {
+  it('tells the user how to replace a rejected login, on a 401 only', () => {
+    const body = JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'token authentication failed' } });
+    const hinted = JSON.parse(withGitHubCopilotLoginHint(401, body)) as { error: { type: string; message: string } };
+    expect(hinted.error.type).toBe('authentication_error');
+    expect(hinted.error.message).toBe(`token authentication failed (${GITHUB_COPILOT_LOGIN_HINT})`);
+    expect(JSON.parse(withGitHubCopilotLoginHint(401, '{"message":"Bad credentials"}')).message).toContain('--from-opencode');
+    expect(withGitHubCopilotLoginHint(401, 'unauthorized')).toBe(`unauthorized\n${GITHUB_COPILOT_LOGIN_HINT}`);
+    expect(withGitHubCopilotLoginHint(400, body)).toBe(body);
+    expect(withGitHubCopilotLoginHint(429, body)).toBe(body);
   });
 });

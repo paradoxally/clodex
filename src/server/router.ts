@@ -80,6 +80,7 @@ import {
   refusesGitHubCopilotSearch,
   withGitHubCopilotRelay,
 } from '../github-copilot.js';
+import { gitHubCopilotTokenRefresher } from '../github-copilot-opencode.js';
 import { hidesThinkingText } from '../thinking-display.js';
 import { listenTcpServer, tcpListenerUrlHost } from '../listener-ready.js';
 
@@ -131,6 +132,19 @@ function auditInference(options: ServerOptions, entry: InferenceRequestLogEntry)
 
 function inferenceProvider(model: ServerModelInfo): string {
   return model.providerId ?? String(model.sourceBackend);
+}
+
+/** Copilot's retry-after-401 hook; a refreshed token also replaces the one this model sends next. */
+function copilotRefresher(
+  model: ServerModelInfo,
+  fallback: string,
+): ((rejectedAccessToken: string) => Promise<string | null>) | undefined {
+  return gitHubCopilotTokenRefresher({
+    providerId: model.providerId,
+    baseUrl: model.baseUrl,
+    authRef: model.authRef,
+    current: () => model.apiKey ?? fallback,
+  });
 }
 
 async function resolveModelApiKey(
@@ -409,7 +423,7 @@ async function handleAnthropicMessages(
           options.apiKey,
           rejectedAccessToken,
         )
-      : undefined;
+      : copilotRefresher(model, options.apiKey);
 
     plog(() => `anthropic-passthrough → ${messagesUrl} oauth=${isOAuth} stream=${clientWantsStream}`);
     const goResponseHeaders = isOpenCodeGoModel(model)
@@ -720,7 +734,7 @@ async function handleAnthropicCountTokens(
         options.apiKey,
         rejectedAccessToken,
       )
-    : undefined;
+    : copilotRefresher(model, options.apiKey);
 
   const countTokensUrl = `${model.baseUrl}/v1/messages/count_tokens`;
   plog(() => `anthropic-count-tokens → ${countTokensUrl} oauth=${isOAuth}`);

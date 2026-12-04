@@ -1,11 +1,12 @@
 import http from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startProxyCatalog, type ProxyRoute } from '../src/proxy.js';
 import { startServer, type ServerHandle } from '../src/server/router.js';
 import { createGatewayModelCatalog } from '../src/server/models.js';
+import { localModelToRoute } from '../src/catalog.js';
 
 const BASE = 'https://copilot-api.acme.ghe.com';
 const BETA = 'oauth-2025-04-20,advisor-tool-2026-03-01';
@@ -331,4 +332,146 @@ describe('GitHub Copilot thread continuations on the endpoint server', () => {
     expect(fresh.status).toBe(200);
     expect(message.id.startsWith('msg_')).toBe(false);
   });
+});
+
+describe('a stale Copilot login', () => {
+  let dir: string;
+  let previousXdg: string | undefined;
+  const handles: ServerHandle[] = [];
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'clodex-copilot-stale-'));
+    previousXdg = process.env.XDG_DATA_HOME;
+    process.env.XDG_DATA_HOME = dir;
+  });
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await Promise.all(handles.splice(0).map(handle => handle.close()));
+    if (previousXdg === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = previousXdg;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function openCodeHolds(token: string): void {
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+    mkdirSync(join(dir, 'opencode'), { recursive: true });
+    const db = new DatabaseSync(join(dir, 'opencode', 'opencode.db'));
+    db.exec(`CREATE TABLE IF NOT EXISTS credential (id text PRIMARY KEY, integration_id text, label text NOT NULL,
+      value text NOT NULL, connector_id text, method_id text, active integer,
+      time_created integer NOT NULL, time_updated integer NOT NULL); DELETE FROM credential`);
+    db.prepare('INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, 1, 0, 0)')
+      .run('c', 'github-copilot', 'l', JSON.stringify({ refresh: token, metadata: { apiEndpoint: BASE } }));
+    db.close();
+  }
+
+  /** A Copilot that accepts only `copilot-new`. */
+  function copilotAccepting(): string[] {
+    const tokens: string[] = [];
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.startsWith('http://127.0.0.1')) return realFetch(input, init);
+      const token = ((init?.headers as Record<string, string>).Authorization ?? '').replace('Bearer ', '');
+      tokens.push(token);
+      if (token !== 'copilot-new') {
+        return new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'token authentication failed' } }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-haiku-5.5', content: [] }), { status: 200 });
+    }));
+    return tokens;
+  }
+
+  const provider = () => ({
+    id: 'github-copilot',
+    name: 'GitHub Copilot',
+    apiKey: 'copilot-old',
+    authRef: 'env:CLODEX_TEST_COPILOT_TOKEN',
+    authType: 'api' as const,
+    models: [{
+      id: 'claude-haiku-5.5',
+      name: 'Claude Haiku 5.5',
+      family: 'claude-haiku-5.5',
+      brand: 'Anthropic',
+      modelFormat: 'anthropic' as const,
+      upstreamModelId: 'claude-haiku-5.5',
+      baseUrl: BASE,
+    }],
+  });
+  const body = { model: 'clodex:github-copilot:claude-haiku-5.5', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] };
+
+  it('picks up OpenCode\'s newer login in proxy mode and keeps using it', async () => {
+    openCodeHolds('copilot-new');
+    const tokens = copilotAccepting();
+    const lp = provider();
+    const route = localModelToRoute(lp, lp.models[0]!)!;
+    const handle = await startProxyCatalog([route], route.aliasId, false);
+    const post = () => fetch(`http://127.0.0.1:${handle.port}/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${handle.token}` },
+      body: JSON.stringify({ ...body, model: route.aliasId }),
+    });
+    try {
+      const first = await post();
+      await first.text();
+      expect(first.status).toBe(200);
+      const second = await post();
+      await second.text();
+      expect(second.status).toBe(200);
+      expect(tokens).toEqual(['copilot-old', 'copilot-new', 'copilot-new']);
+    } finally {
+      handle.close();
+    }
+  });
+
+  async function gateway(): Promise<ServerHandle> {
+    const lp = provider();
+    const handle = await startServer({
+      host: '127.0.0.1',
+      port: 0,
+      apiKey: 'server-key',
+      serverPassword: null,
+      catalog: createGatewayModelCatalog([{
+        id: 'claude-haiku-5.5',
+        name: 'Claude Haiku 5.5',
+        isFree: false,
+        brand: 'Anthropic',
+        providerId: lp.id,
+        sourceBackend: lp.id,
+        modelFormat: 'anthropic',
+        upstreamModelId: 'claude-haiku-5.5',
+        baseUrl: BASE,
+        apiKey: lp.apiKey,
+        authRef: lp.authRef,
+      }]),
+    });
+    handles.push(handle);
+    return handle;
+  }
+  const call = async (handle: ServerHandle, path: string) => {
+    const response = await fetch(`${handle.url}/anthropic${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, model: 'claude-haiku-5.5' }),
+    });
+    return { status: response.status, text: await response.text() };
+  };
+
+  it('answers the 401 with how to sign in again when OpenCode has nothing newer', async () => {
+    openCodeHolds('copilot-old');
+    const tokens = copilotAccepting();
+    const response = await call(await gateway(), '/v1/messages');
+    expect(response.status).toBe(401);
+    expect(response.text).toContain('clodex providers auth github-copilot --from-opencode');
+    expect(tokens).toEqual(['copilot-old']);
+  });
+
+  for (const path of ['/v1/messages', '/v1/messages/count_tokens']) {
+    it(`picks up OpenCode's newer login on the endpoint server's ${path}`, async () => {
+      openCodeHolds('copilot-new');
+      const tokens = copilotAccepting();
+      const handle = await gateway();
+      expect((await call(handle, path)).status).toBe(200);
+      expect((await call(handle, path)).status).toBe(200);
+      expect(tokens).toEqual(['copilot-old', 'copilot-new', 'copilot-new']);
+    });
+  }
 });

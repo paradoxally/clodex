@@ -10,12 +10,13 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { addProviderFromTemplate, type AddTemplateResult } from './registry/add-template.js';
-import { getTemplateById } from './provider-templates.js';
+import type { AddTemplateResult } from './registry/add-template.js';
+import { saveProviderCredential } from './env.js';
 import {
   GITHUB_COPILOT_PROVIDER_ID,
   gitHubCopilotBaseUrlFor,
   isGitHubCopilotBaseUrl,
+  isGitHubCopilotUpstream,
 } from './github-copilot.js';
 
 export interface OpenCodeCopilotLogin {
@@ -88,6 +89,10 @@ export async function readOpenCodeCopilotLogin(dbPath: string = openCodeDatabase
 export async function importGitHubCopilotFromOpenCode(
   dbPath?: string,
 ): Promise<AddTemplateResult & { baseUrl: string }> {
+  // Loaded here, not at the top: the request path imports this module for the refresh below and
+  // must not pull in the whole provider-add machinery.
+  const { getTemplateById } = await import('./provider-templates.js');
+  const { addProviderFromTemplate } = await import('./registry/add-template.js');
   const template = getTemplateById(GITHUB_COPILOT_PROVIDER_ID);
   if (!template) throw new Error('The GitHub Copilot provider template is missing.');
   const login = await readOpenCodeCopilotLogin(dbPath);
@@ -96,4 +101,60 @@ export async function importGitHubCopilotFromOpenCode(
     baseUrl: login.baseUrl,
   });
   return { ...result, baseUrl: login.baseUrl };
+}
+
+const refreshes = new Map<string, Promise<string | null>>();
+
+/**
+ * After Copilot rejects clodex's saved token: OpenCode's current login, saved over clodex's copy,
+ * when it is a different token for the same Copilot address. Null when OpenCode has nothing newer
+ * (no database, no login, the same token, or a login for another seat), so the rejection stands.
+ * Concurrent rejections share one read.
+ */
+export function refreshGitHubCopilotFromOpenCode(
+  target: { authRef: string; baseUrl: string },
+  rejectedToken: string,
+  deps: {
+    read?: () => Promise<OpenCodeCopilotLogin>;
+    save?: (authRef: string, token: string) => Promise<boolean>;
+  } = {},
+): Promise<string | null> {
+  const key = `${target.authRef}\u0000${rejectedToken}`;
+  const pending = refreshes.get(key);
+  if (pending) return pending;
+  const read = deps.read ?? (() => readOpenCodeCopilotLogin());
+  const save = deps.save ?? ((authRef: string, token: string) => saveProviderCredential(authRef, token));
+  const run = (async () => {
+    let login: OpenCodeCopilotLogin;
+    try {
+      login = await read();
+    } catch {
+      return null;
+    }
+    const sameSeat = login.baseUrl.replace(/\/+$/, '') === target.baseUrl.replace(/\/+$/, '');
+    if (!sameSeat || login.token === rejectedToken) return null;
+    // The new token is used either way; failing to persist it only means the next start reads
+    // OpenCode again after the stale copy is rejected.
+    await save(target.authRef, login.token).catch(() => false);
+    return login.token;
+  })().finally(() => refreshes.delete(key));
+  refreshes.set(key, run);
+  return run;
+}
+
+/**
+ * The relay's retry-after-401 hook for a Copilot model with a stored credential, else undefined.
+ * Called with no argument before dispatch, it answers the token in use.
+ */
+export function gitHubCopilotTokenRefresher(model: {
+  providerId?: string;
+  baseUrl?: string;
+  authRef?: string;
+  current: () => string;
+}): ((rejectedToken?: string) => Promise<string | null>) | undefined {
+  const { authRef, baseUrl } = model;
+  if (!authRef || !baseUrl || !isGitHubCopilotUpstream(model)) return undefined;
+  return rejectedToken => rejectedToken === undefined
+    ? Promise.resolve(model.current())
+    : refreshGitHubCopilotFromOpenCode({ authRef, baseUrl }, rejectedToken);
 }
