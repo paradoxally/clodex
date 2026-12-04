@@ -89,6 +89,13 @@ The model list comes from the seat's `GET /models`. Only models served on `/v1/m
 smaller of the catalog's `max_context_window_tokens` and `max_prompt_tokens` (936,000 for most 1M
 models, 136,000 for Haiku 4.5), so Claude Code compacts before Copilot's prompt limit.
 
+Effort levels also come from the catalog: each model offers exactly the levels Copilot lists for it
+(`low` through `max` for the 5.x models), and Claude Haiku 4.5, which lists none, offers no effort
+setting. After `clodex patch`, `/model` shows the effort selector for the Copilot aliases, and the
+chosen level reaches Copilot. If you imported the models with an earlier clodex, run
+`clodex providers refresh-models github-copilot` and then `clodex patch`; `clodex patch` alone gives
+the 5.x models only `low`, `medium` and `high`.
+
 Prices come from the catalog's default tier: Copilot quotes AI credits per million tokens, and one
 credit is one US cent. Some models also have a higher long-context tier (Haiku 5.5 costs five times
 as much above 100,000 input tokens); clodex records only the default tier.

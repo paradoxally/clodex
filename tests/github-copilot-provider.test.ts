@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseGitHubCopilotModels } from '../src/registry/github-copilot-models.js';
+import { getPatchReasoningCapabilities } from '../src/provider-factory.js';
 import { fetchTemplateModels } from '../src/registry/fetch-template-models.js';
 import { getTemplateById, listSupportedTemplates } from '../src/provider-templates.js';
 import {
@@ -72,6 +73,40 @@ describe('parseGitHubCopilotModels', () => {
     const haiku = body.data.find(row => row.id === 'claude-haiku-5.5')!;
     haiku.billing.token_prices.batch_size = 1000;
     expect(parseGitHubCopilotModels(body).find(model => model.id === 'claude-haiku-5.5')!.cost!.input).toBe(110);
+  });
+
+  it('offers exactly the effort levels each catalog row lists, and none where it lists none', () => {
+    const levels = Object.fromEntries(parseGitHubCopilotModels(catalog()).map(model => [
+      model.id,
+      getPatchReasoningCapabilities(model.npm!, model.upstreamModelId!, {
+        providerId: 'github-copilot',
+        compatibility: model.compatibility,
+        upstreamModelId: model.upstreamModelId,
+      }).levels,
+    ]));
+    const all = ['low', 'medium', 'high', 'xhigh', 'max'];
+    expect(levels).toEqual({
+      'claude-haiku-5.5': all,
+      'claude-opus-5.5': all,
+      'claude-opus-5': all,
+      'claude-sonnet-5.5': all,
+      'claude-sonnet-5': all,
+      'claude-haiku-4.5': [],
+    });
+  });
+
+  it('follows a row that lists fewer levels, and drops one that stops listing any', () => {
+    const body = catalog();
+    body.data.find(row => row.id === 'claude-haiku-5.5')!.capabilities.supports.reasoning_effort = ['low', 'medium', 'high'];
+    delete body.data.find(row => row.id === 'claude-opus-5')!.capabilities.supports.reasoning_effort;
+    const models = parseGitHubCopilotModels(body);
+    expect(models.find(model => model.id === 'claude-haiku-5.5')!.compatibility)
+      .toEqual({ reasoningEffortMap: { low: 'low', medium: 'medium', high: 'high' } });
+    expect(models.find(model => model.id === 'claude-opus-5')!.compatibility)
+      .toEqual({ supportsReasoningEffort: false });
+    expect(getPatchReasoningCapabilities('@ai-sdk/anthropic', 'claude-opus-5', {
+      compatibility: models.find(model => model.id === 'claude-opus-5')!.compatibility,
+    }).levels).toEqual([]);
   });
 
   it('returns nothing for an answer that is not a catalog', () => {

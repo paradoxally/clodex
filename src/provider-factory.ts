@@ -486,15 +486,19 @@ const GEMINI_25_BUDGETS: Record<string, number> = {
   none: 0,
 };
 
-/** Claude adaptive-thinking models (opus/sonnet/haiku 4.6+, fable, mythos). */
+/**
+ * Claude adaptive-thinking models (opus/sonnet/haiku 4.6+, fable, mythos). Versions are dashed
+ * (`claude-opus-4-6`), dotted (`claude-opus-5.5`, GitHub Copilot) or major-only (`claude-opus-5`).
+ * The minor is at most two digits so a date suffix (`claude-opus-4-20250514`) is not read as one.
+ */
 function isClaudeReasoningModel(modelId: string): boolean {
   const lower = modelId.toLowerCase();
   if (!lower.startsWith('claude-')) return false;
   if (lower.includes('fable') || lower.includes('mythos')) return true;
-  const m = lower.match(/claude-(?:opus|sonnet|haiku)-(\d+)-(\d+)/);
+  const m = lower.match(/claude-(?:opus|sonnet|haiku)-(\d+)(?:[.-](\d{1,2}))?(?!\d)/);
   if (!m) return false;
   const major = Number(m[1]);
-  const minor = Number(m[2]);
+  const minor = Number(m[2] ?? 0);
   return major > 4 || (major === 4 && minor >= 6);
 }
 
@@ -929,7 +933,21 @@ export function getReasoningCapabilities(
 ): ReasoningCapabilities {
   const id = modelId.toLowerCase();
   const compatibilityCapabilities = compatibilityReasoningCapabilities(metadata);
-  if (compatibilityCapabilities) return compatibilityCapabilities;
+  if (compatibilityCapabilities) {
+    // A listed ladder on a Claude route is still Claude: its API defaults to high.
+    const claudeRoute = npm === '@ai-sdk/anthropic' || npm === VERTEX_ANTHROPIC_NPM;
+    if (!claudeRoute || compatibilityCapabilities.mode !== 'controllable') {
+      return compatibilityCapabilities;
+    }
+    return {
+      ...compatibilityCapabilities,
+      defaultLevel: compatibilityCapabilities.levels.includes('high')
+        ? 'high'
+        : compatibilityCapabilities.defaultLevel,
+      supportsSummaries: true,
+      wireFormat: { kind: 'anthropic-thinking' },
+    };
+  }
 
   if (isOpenRouterRoute(npm, metadata)) {
     return openRouterReasoningCapabilities(metadata);
@@ -1218,8 +1236,15 @@ export function effortProviderOptions(
   }
 
   if (npm === '@ai-sdk/anthropic' || npm === VERTEX_ANTHROPIC_NPM) {
-    if (!modelId || !isClaudeReasoningModel(modelId)) return undefined;
-    const mapped = mapCodexEffortToAnthropic(effort);
+    if (!modelId) return undefined;
+    const listed = metadata?.compatibility?.reasoningEffortMap
+      ? metadata.compatibility
+      : undefined;
+    if (!listed && !isClaudeReasoningModel(modelId)) return undefined;
+    // A provider-listed ladder is taken as listed: the generic map folds xhigh into high.
+    const mapped = listed
+      ? compatibilityReasoningEffort(effort, modelId, listed)
+      : mapCodexEffortToAnthropic(effort);
     return mapped
       ? { anthropic: { thinking: { type: 'adaptive', effort: mapped } } }
       : undefined;

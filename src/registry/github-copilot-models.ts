@@ -11,7 +11,12 @@
 // Prices are Copilot AI credits per `batch_size` tokens, and one credit is one US cent. The
 // `default` tier is used. Some models also publish a `long_context` tier above `context_max` at a
 // higher rate (Haiku 5.5: five times the price above 100,000 tokens); that tier is not modelled.
+//
+// Effort levels are the row's `capabilities.supports.reasoning_effort`, as listed. A row without
+// that list (Haiku 4.5 uses a thinking budget instead) is stored as taking no effort, so a Claude
+// id rule cannot offer levels Copilot does not.
 
+import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
 import { deriveBrand } from '../models.js';
 import { hasControlChars } from './server-text.js';
 import type { CachedModel } from './types.js';
@@ -54,6 +59,16 @@ function parseCost(billing: unknown): CachedModel['cost'] | undefined {
   };
 }
 
+function parseEffort(supports: unknown): ModelRuntimeCompatibility {
+  const listed = isRecord(supports) && Array.isArray(supports.reasoning_effort)
+    ? supports.reasoning_effort
+    : [];
+  const levels = [...new Set(listed.filter((level): level is string =>
+    typeof level === 'string' && /^[a-z]+$/.test(level)))];
+  if (levels.length === 0) return { supportsReasoningEffort: false };
+  return { reasoningEffortMap: Object.fromEntries(levels.map(level => [level, level])) };
+}
+
 export function parseGitHubCopilotModels(body: unknown): CachedModel[] {
   const rows = isRecord(body) && Array.isArray(body.data) ? body.data : [];
   const models: CachedModel[] = [];
@@ -91,6 +106,7 @@ export function parseGitHubCopilotModels(body: unknown): CachedModel[] {
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       ...(cost !== undefined ? { cost } : {}),
+      compatibility: parseEffort(capabilities.supports),
       modelFormat: 'anthropic',
       npm: '@ai-sdk/anthropic',
     });

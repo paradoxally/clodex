@@ -151,6 +151,68 @@ describe('getReasoningCapabilities', () => {
     expect(caps.supportsSummaries).toBe(false);
   });
 
+  it.each([
+    'claude-opus-5.5',
+    'claude-sonnet-4.6',
+    'claude-opus-5',
+    'claude-haiku-5-5',
+    'claude-opus-4-7-20260101',
+  ])('treats %s as an effort-capable Claude model', modelId => {
+    expect(getReasoningCapabilities('@ai-sdk/anthropic', modelId).levels).toEqual(['low', 'medium', 'high']);
+    expect(getPatchReasoningCapabilities('@ai-sdk/anthropic', modelId).levels).toEqual(['low', 'medium', 'high']);
+  });
+
+  it.each([
+    'claude-haiku-4.5',
+    'claude-sonnet-4',
+    'claude-opus-4-20250514',
+    'claude-sonnet-4-5-20250929',
+    'claude-3-7-sonnet-latest',
+  ])('gives %s, older than 4.6, no effort levels', modelId => {
+    expect(getReasoningCapabilities('@ai-sdk/anthropic', modelId).levels).toEqual([]);
+  });
+
+  it('takes a provider-listed Claude effort ladder as listed, with the Claude default', () => {
+    const metadata = {
+      compatibility: {
+        reasoningEffortMap: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+      },
+    };
+    const caps = getReasoningCapabilities('@ai-sdk/anthropic', 'claude-opus-5.5', metadata);
+    expect(caps).toMatchObject({
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultLevel: 'high',
+      mode: 'controllable',
+      wireFormat: { kind: 'anthropic-thinking' },
+    });
+    expect(getPatchReasoningCapabilities('@ai-sdk/anthropic', 'claude-opus-5.5', metadata).levels)
+      .toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(effortProviderOptions('@ai-sdk/anthropic', 'xhigh', 'claude-opus-5.5', metadata)).toEqual({
+      anthropic: { thinking: { type: 'adaptive', effort: 'xhigh' } },
+    });
+  });
+
+  it('offers only the levels a provider lists, and none when it says the model takes none', () => {
+    const lowHigh = { compatibility: { reasoningEffortMap: { low: 'low', medium: 'medium', high: 'high' } } };
+    expect(getPatchReasoningCapabilities('@ai-sdk/anthropic', 'claude-opus-5.5', lowHigh).levels)
+      .toEqual(['low', 'medium', 'high']);
+    expect(effortProviderOptions('@ai-sdk/anthropic', 'max', 'claude-opus-5.5', lowHigh)).toBeUndefined();
+    const none = { compatibility: { supportsReasoningEffort: false } };
+    expect(getPatchReasoningCapabilities('@ai-sdk/anthropic', 'claude-opus-5.5', none).levels).toEqual([]);
+  });
+
+  it('lets a provider-listed ladder decide even where the Claude id rule would say no', () => {
+    const metadata = { compatibility: { reasoningEffortMap: { low: 'low', medium: 'medium', high: 'high' } } };
+    expect(getPatchReasoningCapabilities('@ai-sdk/anthropic', 'claude-haiku-4.5', metadata).levels)
+      .toEqual(['low', 'medium', 'high']);
+  });
+
+  it('still folds xhigh into high for a Claude model with no listed ladder', () => {
+    expect(effortProviderOptions('@ai-sdk/anthropic', 'xhigh', 'claude-opus-5.5')).toEqual({
+      anthropic: { thinking: { type: 'adaptive', effort: 'high' } },
+    });
+  });
+
   it('returns high/off only for mistral-large', () => {
     const caps = getReasoningCapabilities('@ai-sdk/mistral', 'mistral-large');
     expect(caps.levels).toEqual(['high', 'off']);
