@@ -404,6 +404,9 @@ describe('withGitHubCopilotLoginHint', () => {
     expect(hinted.error.message).toBe(`token authentication failed (${GITHUB_COPILOT_LOGIN_HINT})`);
     expect(JSON.parse(withGitHubCopilotLoginHint(401, '{"message":"Bad credentials"}')).message).toContain('--from-opencode');
     expect(withGitHubCopilotLoginHint(401, 'unauthorized')).toBe(`unauthorized\n${GITHUB_COPILOT_LOGIN_HINT}`);
+    for (const json of ['{"error":{"code":"unauthorized"}}', '{"error":"unauthorized"}', '["unauthorized"]', '"unauthorized"']) {
+      expect(withGitHubCopilotLoginHint(401, json), json).toBe(json);
+    }
     expect(withGitHubCopilotLoginHint(400, body)).toBe(body);
     expect(withGitHubCopilotLoginHint(429, body)).toBe(body);
   });

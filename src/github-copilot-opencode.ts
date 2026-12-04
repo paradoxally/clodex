@@ -54,9 +54,13 @@ export function parseOpenCodeCopilotCredential(value: string): OpenCodeCopilotLo
   }
   const metadata = isRecord(parsed.metadata) ? parsed.metadata : {};
   const stored = typeof metadata.apiEndpoint === 'string' ? metadata.apiEndpoint.trim().replace(/\/+$/, '') : '';
-  const enterpriseDomain = normalizeGitHubEnterpriseDomain(
-    typeof metadata.enterpriseUrl === 'string' ? metadata.enterpriseUrl : undefined,
-  );
+  const enterpriseUrl = typeof metadata.enterpriseUrl === 'string' ? metadata.enterpriseUrl.trim() : '';
+  const enterpriseDomain = normalizeGitHubEnterpriseDomain(enterpriseUrl || undefined);
+  // An enterprise login whose domain cannot be read must not fall back to the public endpoint:
+  // its token would be imported for api.githubcopilot.com instead of being refused.
+  if (enterpriseUrl && !enterpriseDomain) {
+    throw new Error(`OpenCode's GitHub Copilot login names the enterprise domain ${JSON.stringify(enterpriseUrl)}, which is not a plain hostname. Sign in to Copilot in OpenCode again with the bare domain (for example acme.ghe.com).`);
+  }
   const baseUrl = stored || gitHubCopilotBaseUrlFor(enterpriseDomain);
   if (!isGitHubCopilotBaseUrl(baseUrl, enterpriseDomain)) {
     throw new Error(`OpenCode's GitHub Copilot login points at ${JSON.stringify(baseUrl)}, which is not the GitHub Copilot API address for ${enterpriseDomain ?? 'github.com'}.`);

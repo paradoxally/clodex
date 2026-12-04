@@ -326,18 +326,20 @@ export const GITHUB_COPILOT_LOGIN_HINT =
  */
 export function withGitHubCopilotLoginHint(status: number, body: string): string {
   if (status !== 401) return body;
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(body) as unknown;
-    if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === 'string') {
-      return JSON.stringify({ ...parsed, error: { ...parsed.error, message: `${parsed.error.message} (${GITHUB_COPILOT_LOGIN_HINT})` } });
-    }
-    if (isRecord(parsed) && typeof parsed.message === 'string') {
-      return JSON.stringify({ ...parsed, message: `${parsed.message} (${GITHUB_COPILOT_LOGIN_HINT})` });
-    }
+    parsed = JSON.parse(body) as unknown;
   } catch {
-    // Not JSON: append the hint as text.
+    return `${body.trimEnd()}\n${GITHUB_COPILOT_LOGIN_HINT}`;
   }
-  return `${body.trimEnd()}\n${GITHUB_COPILOT_LOGIN_HINT}`;
+  if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === 'string') {
+    return JSON.stringify({ ...parsed, error: { ...parsed.error, message: `${parsed.error.message} (${GITHUB_COPILOT_LOGIN_HINT})` } });
+  }
+  if (isRecord(parsed) && typeof parsed.message === 'string') {
+    return JSON.stringify({ ...parsed, message: `${parsed.message} (${GITHUB_COPILOT_LOGIN_HINT})` });
+  }
+  // JSON with no message to extend: appending text would leave the client unable to parse it.
+  return body;
 }
 
 /** Report a repair to the server's output and, when there is one, the inference log. */

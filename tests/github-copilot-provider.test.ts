@@ -173,6 +173,12 @@ describe('OpenCode login import', () => {
     expect(opened).toEqual([{ readOnly: true }]);
   });
 
+  it('names the unreadable enterprise domain instead of importing for the public host', () => {
+    expect(() => parseOpenCodeCopilotCredential(credential(TOKEN, { enterpriseUrl: 'acme.ghe.com:8443', apiEndpoint: 'https://api.githubcopilot.com' })))
+      .toThrow('not a plain hostname');
+    expect(parseOpenCodeCopilotCredential(credential(TOKEN, { enterpriseUrl: '  ' })).baseUrl).toBe('https://api.githubcopilot.com');
+  });
+
   it('falls back to the base URL OpenCode derives', () => {
     expect(parseOpenCodeCopilotCredential(credential(TOKEN, { enterpriseUrl: 'acme.ghe.com' })).baseUrl)
       .toBe('https://copilot-api.acme.ghe.com');
@@ -183,6 +189,10 @@ describe('OpenCode login import', () => {
     const errors = [
       () => parseOpenCodeCopilotCredential(credential(TOKEN, { apiEndpoint: 'https://evil.example' })),
       () => parseOpenCodeCopilotCredential(credential(TOKEN, { apiEndpoint: 'https://copilot-api.acme.ghe.com' })),
+      () => parseOpenCodeCopilotCredential(credential(TOKEN, { enterpriseUrl: 'acme.ghe.com:8443' })),
+      () => parseOpenCodeCopilotCredential(credential(TOKEN, { enterpriseUrl: 'acme.ghe.com/path' })),
+      () => parseOpenCodeCopilotCredential(credential(TOKEN, { enterpriseUrl: 'user@acme.ghe.com', apiEndpoint: 'https://api.githubcopilot.com' })),
+      () => parseOpenCodeCopilotCredential(credential(TOKEN, { enterpriseUrl: 'acme.ghe.com?x=1' })),
       () => parseOpenCodeCopilotCredential(credential(TOKEN, { enterpriseUrl: 'acme.ghe.com', apiEndpoint: 'https://copilot-api.evil.example' })),
       () => parseOpenCodeCopilotCredential(credential('', {})),
       () => parseOpenCodeCopilotCredential(credential(`${TOKEN}\n`, { apiEndpoint: 'http://api.githubcopilot.com' })),
