@@ -328,6 +328,11 @@ describe('repairGitHubCopilotRejection', () => {
       expect(repaired?.body.system).toEqual([{ type: 'text', text: expect.stringContaining('"required":["ok","reason"]') }]);
     });
 
+    it('declines a format without a schema, leaving nothing to ask for', () => {
+      const body = { ...evaluatorBody('s'), output_config: { format: { type: 'json_schema' } } };
+      expect(repairGitHubCopilotRejection(400, refusal, { body })).toBeNull();
+    });
+
     it('declines a refusal for a request that asked for no structured output', () => {
       expect(repairGitHubCopilotRejection(400, refusal, request())).toBeNull();
     });
@@ -423,48 +428,82 @@ describe('relayAnthropicMessages with the Copilot options', () => {
     expect(res.body()).toContain('model: Extra inputs');
   });
 
-  it('resends a refused structured-output request once with the schema in the system prompt', async () => {
+  describe('a structured-output refusal', () => {
     const policy = (model: string) => new Response(JSON.stringify({ error: {
       code: 400,
       message: `Organization Policy constraint constraints/vertexai.allowedPartnerModelFeatures violated: disallowed feature structured_outputs for Partner model ${model}.`,
       status: 'FAILED_PRECONDITION',
     } }), { status: 400, headers: { 'Content-Type': 'application/json' } });
-    const send = async (fetchMock: ReturnType<typeof vi.fn>) => {
+    // Built the way proxy.ts and router.ts build it: the body through anthropicBodyForUpstream,
+    // then the relay options from that same body.
+    const send = async (fetchMock: ReturnType<typeof vi.fn>, model: string, baseUrl = COPILOT.baseUrl) => {
       vi.stubGlobal('fetch', fetchMock);
+      const upstream = { providerId: 'github-copilot', baseUrl };
       const res = makeRes();
       const onRepaired = vi.fn();
-      const body = {
-        model: 'claude-opus-5.5',
+      const body = anthropicBodyForUpstream({
+        model,
         system: 'Judge the condition.',
         messages: [{ role: 'user', content: 'hi' }],
         output_config: { effort: 'low', format: { type: 'json_schema', schema: { type: 'object' } } },
-      };
-      await relayAnthropicMessages(res as never, `${COPILOT.baseUrl}/v1/messages`, body, 'tok', false,
-        withGitHubCopilotRelay({ inboundBeta: 'structured-outputs-2025-12-15,effort-2025-11-24' }, COPILOT, body, onRepaired));
+      } as Record<string, unknown>, upstream);
+      await relayAnthropicMessages(res as never, `${baseUrl}/v1/messages`, body, 'tok', false,
+        withGitHubCopilotRelay({ inboundBeta: 'structured-outputs-2025-12-15,effort-2025-11-24' }, upstream, body, onRepaired));
       const sent = fetchMock.mock.calls.map(([, init]) => ({
         body: JSON.parse((init as RequestInit).body as string) as Record<string, any>,
         headers: (init as RequestInit).headers as Record<string, string>,
       }));
       return { res, sent, onRepaired };
     };
+    const expectSchemaInSystemPrompt = (sent: { body: Record<string, any>; headers: Record<string, string> }) => {
+      expect(sent.body.output_config).toEqual({ effort: 'low' });
+      expect(sent.body.system.at(-1).text).toContain('{"type":"object"}');
+      expect(sent.headers['anthropic-beta']).toBe('effort-2025-11-24');
+    };
 
-    const first = await send(vi.fn().mockResolvedValueOnce(policy('claude-opus-5-5')).mockResolvedValueOnce(ok()));
-    expect(first.sent).toHaveLength(2);
-    expect(first.sent[0]!.body.output_config.format).toEqual({ type: 'json_schema', schema: { type: 'object' } });
-    expect(first.sent[0]!.headers['anthropic-beta']).toBe('structured-outputs-2025-12-15,effort-2025-11-24');
-    expect(first.sent[1]!.body.output_config).toEqual({ effort: 'low' });
-    expect(first.sent[1]!.body.system.at(-1).text).toContain('{"type":"object"}');
-    expect(first.sent[1]!.headers['anthropic-beta']).toBe('effort-2025-11-24');
-    expect(first.onRepaired).toHaveBeenCalledWith('output_config.format', 400);
-    expect(first.res.status()).toBe(200);
+    it('resends once with the schema in the system prompt, then sends that way from the start', async () => {
+      const first = await send(vi.fn().mockResolvedValueOnce(policy('model-a')).mockResolvedValueOnce(ok()), 'model-a');
+      expect(first.sent).toHaveLength(2);
+      expect(first.sent[0]!.body.output_config.format).toEqual({ type: 'json_schema', schema: { type: 'object' } });
+      expect(first.sent[0]!.headers['anthropic-beta']).toBe('structured-outputs-2025-12-15,effort-2025-11-24');
+      expectSchemaInSystemPrompt(first.sent[1]!);
+      expect(first.onRepaired).toHaveBeenCalledWith('output_config.format', 400);
+      expect(first.res.status()).toBe(200);
 
-    const twice = await send(vi.fn()
-      .mockResolvedValueOnce(policy('claude-opus-5-5'))
-      .mockResolvedValueOnce(policy('claude-opus-5-5-again'))
-      .mockResolvedValue(ok()));
-    expect(twice.sent).toHaveLength(2);
-    expect(twice.res.status()).toBe(400);
-    expect(twice.res.body()).toContain('claude-opus-5-5-again');
+      const later = await send(vi.fn().mockResolvedValue(ok()), 'model-a');
+      expect(later.sent).toHaveLength(1);
+      expectSchemaInSystemPrompt(later.sent[0]!);
+      expect(later.onRepaired).not.toHaveBeenCalled();
+    });
+
+    it('remembers the refusal for that model and base URL only', async () => {
+      await send(vi.fn().mockResolvedValueOnce(policy('model-b')).mockResolvedValueOnce(ok()), 'model-b');
+      for (const [model, baseUrl] of [['model-c', COPILOT.baseUrl], ['model-b', 'https://api.githubcopilot.com']]) {
+        const other = await send(vi.fn().mockResolvedValue(ok()), model!, baseUrl);
+        expect(other.sent).toHaveLength(1);
+        expect(other.sent[0]!.body.output_config.format).toBeDefined();
+        expect(other.sent[0]!.headers['anthropic-beta']).toBe('structured-outputs-2025-12-15,effort-2025-11-24');
+      }
+    });
+
+    it('never resends twice: a second refusal reaches the client', async () => {
+      const twice = await send(vi.fn()
+        .mockResolvedValueOnce(policy('model-d'))
+        .mockResolvedValueOnce(policy('model-d-again'))
+        .mockResolvedValue(ok()), 'model-d');
+      expect(twice.sent).toHaveLength(2);
+      expect(twice.res.status()).toBe(400);
+      expect(twice.res.body()).toContain('model-d-again');
+    });
+
+    it('remembers nothing for a field repair', async () => {
+      const field = await send(vi.fn()
+        .mockResolvedValueOnce(rejection('output_config.effort: Extra inputs are not permitted'))
+        .mockResolvedValueOnce(ok()), 'model-e');
+      expect(field.sent).toHaveLength(2);
+      const later = await send(vi.fn().mockResolvedValue(ok()), 'model-e');
+      expect(later.sent[0]!.body.output_config.format).toBeDefined();
+    });
   });
 
   it('relays an unrepairable rejection untouched after one call', async () => {

@@ -12,7 +12,8 @@
 // for an unknown field or beta and resends without it once; the caller logs each repair so the
 // next field shows up in the log before it is added to the fixed list. It also resends a request
 // whose structured output Copilot's policy refuses, with the schema asked for in the system prompt
-// instead. That one is not stripped up front, so a model Copilot does allow it for keeps it.
+// instead, and remembers the model so later requests to it are sent that way from the start.
+// Structured output is not stripped before a refusal, so a model Copilot does allow it for keeps it.
 
 import { writeInferenceRequestRepairLog } from './trace-log.js';
 import type { RelayAnthropicOptions } from './upstream-forward.js';
@@ -159,8 +160,12 @@ function withoutCacheScopes(blocks: unknown[]): unknown[] {
   return changed ? out : blocks;
 }
 
-/** Returns `body` itself when it carries nothing Copilot rejects; never mutates it. */
-export function gitHubCopilotRequestBody<T extends Body>(body: T): T {
+/**
+ * Returns `body` itself when it carries nothing Copilot rejects; never mutates it. With the
+ * upstream's base URL, a model Copilot has already refused structured output for gets its schema
+ * in the system prompt instead.
+ */
+export function gitHubCopilotRequestBody<T extends Body>(body: T, baseUrl?: string): T {
   let next: Body = body;
   const copy = (): Body => (next === body ? { ...body } : next);
 
@@ -197,6 +202,9 @@ export function gitHubCopilotRequestBody<T extends Body>(body: T): T {
       return { ...message, content };
     });
     if (changed) next = { ...copy(), messages };
+  }
+  if (baseUrl !== undefined && refusedStructuredOutput(baseUrl, next.model)) {
+    next = withSchemaInSystemPrompt({ body: next })?.body ?? next;
   }
   return next as T;
 }
@@ -270,6 +278,20 @@ function refusesStructuredOutputs(message: string): boolean {
   return message.includes('allowedPartnerModelFeatures') && /\bstructured_outputs\b/.test(message);
 }
 
+// Models Copilot refused structured output for, per base URL, for the life of the process. Without
+// it every hook and `/goal` check on such a model costs a refused request before the one that
+// works, and spends the single resend a newly unknown field would otherwise get.
+const structuredOutputRefusals = new Set<string>();
+
+function structuredOutputKey(baseUrl: string, model: unknown): string | undefined {
+  return typeof model === 'string' ? `${baseUrl}\u0000${model}` : undefined;
+}
+
+function refusedStructuredOutput(baseUrl: string, model: unknown): boolean {
+  const key = structuredOutputKey(baseUrl, model);
+  return key !== undefined && structuredOutputRefusals.has(key);
+}
+
 /**
  * The same request with `output_config.format` replaced by an instruction in the system prompt.
  * Claude Code parses the evaluator's reply as bare JSON (one surrounding code fence tolerated) and
@@ -282,19 +304,19 @@ function withSchemaInSystemPrompt(request: AnthropicRelayRequest): RepairedRelay
   const { format, ...keptConfig } = config;
   const system = request.body.system;
   if (system !== undefined && typeof system !== 'string' && !Array.isArray(system)) return null;
+  // Without a schema there is nothing to ask for, and a reply in free text fails Claude Code's parse.
+  if (!isRecord(format.schema)) return null;
 
   const body: Body = { ...request.body };
   if (Object.keys(keptConfig).length > 0) body.output_config = keptConfig;
   else delete body.output_config;
-  if (isRecord(format.schema)) {
-    const instruction = {
-      type: 'text',
-      text: 'Reply with only a JSON object that matches the JSON schema below. Do not wrap it in code '
-        + `fences and do not add any other text.\n\n${JSON.stringify(format.schema)}`,
-    };
-    const blocks = typeof system === 'string' ? (system ? [{ type: 'text', text: system }] : []) : (system ?? []);
-    body.system = [...blocks, instruction];
-  }
+  const instruction = {
+    type: 'text',
+    text: 'Reply with only a JSON object that matches the JSON schema below. Do not wrap it in code '
+      + `fences and do not add any other text.\n\n${JSON.stringify(format.schema)}`,
+  };
+  const blocks = typeof system === 'string' ? (system ? [{ type: 'text', text: system }] : []) : (system ?? []);
+  body.system = [...blocks, instruction];
   return {
     body,
     inboundBeta: withoutBetas(request.inboundBeta, name => name.startsWith('structured-outputs-')),
@@ -346,16 +368,27 @@ export function withGitHubCopilotRelay(
   onRepaired?: (removed: string, status: number) => void,
 ): RelayAnthropicOptions {
   if (!isGitHubCopilotUpstream(upstream)) return options;
+  const baseUrl = upstream.baseUrl ?? '';
+  const inboundBeta = gitHubCopilotBetaHeader(options.inboundBeta);
   return {
     ...options,
-    inboundBeta: gitHubCopilotBetaHeader(options.inboundBeta),
+    inboundBeta: refusedStructuredOutput(baseUrl, body.model)
+      ? withoutBetas(inboundBeta, name => name.startsWith('structured-outputs-'))
+      : inboundBeta,
     extraHeaders: { ...options.extraHeaders, ...gitHubCopilotRequestHeaders(body) },
     // Copilot serves Claude, which already answers these requests with empty signed thinking
     // blocks, and Claude Code sends each block back on the next turn.
     hideThinkingText: false,
     // Copilot answers with `msg_` ids but holds no threads; Claude Code must not anchor one on them.
     anchorSafeMessageIds: true,
-    repairRejectedRequest: repairGitHubCopilotRejection,
+    repairRejectedRequest: (status, errorBody, request) => {
+      const repaired = repairGitHubCopilotRejection(status, errorBody, request);
+      const key = repaired?.removed === 'output_config.format'
+        ? structuredOutputKey(baseUrl, request.body.model)
+        : undefined;
+      if (key !== undefined) structuredOutputRefusals.add(key);
+      return repaired;
+    },
     onRequestRepaired: onRepaired,
     rewriteErrorBody: withGitHubCopilotLoginHint,
   };

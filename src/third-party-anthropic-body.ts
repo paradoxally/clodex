@@ -74,7 +74,7 @@ export function anthropicBodyForUpstream<T extends Record<string, unknown>>(
   if (isAnthropicFirstPartyUpstream(upstream)) return body;
   // Copilot accepts `tool_addition` blocks and tool-schema patterns as Anthropic does, and removing
   // the blocks would move the prompt-cache breakpoints they carry. It does not run the advisor.
-  if (isGitHubCopilotUpstream(upstream)) return gitHubCopilotRequestBody(stripAdvisorTool(body));
+  if (isGitHubCopilotUpstream(upstream)) return gitHubCopilotRequestBody(stripAdvisorTool(body), upstream.baseUrl);
   return sanitizeToolSchemas(stripAdvisorTool(stripToolAdditions(body)));
 }
 
