@@ -10,7 +10,9 @@
 // Claude Code grows new request fields often, and each one Copilot does not know turns every
 // request into a 400. `repairGitHubCopilotRejection` reads the two rejection shapes Copilot uses
 // for an unknown field or beta and resends without it once; the caller logs each repair so the
-// next field shows up in the log before it is added to the fixed list.
+// next field shows up in the log before it is added to the fixed list. It also resends a request
+// whose structured output Copilot's policy refuses, with the schema asked for in the system prompt
+// instead. That one is not stripped up front, so a model Copilot does allow it for keeps it.
 
 import { writeInferenceRequestRepairLog } from './trace-log.js';
 import type { RelayAnthropicOptions } from './upstream-forward.js';
@@ -259,9 +261,51 @@ function withoutPath(body: Body, path: string[]): Body | null {
 }
 
 /**
- * The request to resend after a 400 that names one unknown field or beta, or null when the
- * rejection is anything else or names nothing the request carries. The caller resends at most
- * once, so a second rejection reaches the client as-is.
+ * Copilot's Vertex project can refuse structured output for a Claude model with an organization
+ * policy error naming the `structured_outputs` feature. Claude Code's own fallback for an
+ * unsupported `output_config.format` does not recognize that wording, so its hook and `/goal`
+ * evaluators fail outright.
+ */
+function refusesStructuredOutputs(message: string): boolean {
+  return message.includes('allowedPartnerModelFeatures') && /\bstructured_outputs\b/.test(message);
+}
+
+/**
+ * The same request with `output_config.format` replaced by an instruction in the system prompt.
+ * Claude Code parses the evaluator's reply as bare JSON (one surrounding code fence tolerated) and
+ * validates the schema itself. The instruction is a new block without `cache_control`, so the
+ * request's cache breakpoints stay where they were.
+ */
+function withSchemaInSystemPrompt(request: AnthropicRelayRequest): RepairedRelayRequest | null {
+  const config = request.body.output_config;
+  if (!isRecord(config) || !isRecord(config.format)) return null;
+  const { format, ...keptConfig } = config;
+  const system = request.body.system;
+  if (system !== undefined && typeof system !== 'string' && !Array.isArray(system)) return null;
+
+  const body: Body = { ...request.body };
+  if (Object.keys(keptConfig).length > 0) body.output_config = keptConfig;
+  else delete body.output_config;
+  if (isRecord(format.schema)) {
+    const instruction = {
+      type: 'text',
+      text: 'Reply with only a JSON object that matches the JSON schema below. Do not wrap it in code '
+        + `fences and do not add any other text.\n\n${JSON.stringify(format.schema)}`,
+    };
+    const blocks = typeof system === 'string' ? (system ? [{ type: 'text', text: system }] : []) : (system ?? []);
+    body.system = [...blocks, instruction];
+  }
+  return {
+    body,
+    inboundBeta: withoutBetas(request.inboundBeta, name => name.startsWith('structured-outputs-')),
+    removed: 'output_config.format',
+  };
+}
+
+/**
+ * The request to resend after a 400 that names one unknown field or beta, or refuses structured
+ * output, or null when the rejection is anything else or names nothing the request carries. The
+ * caller resends at most once, so a second rejection reaches the client as-is.
  */
 export function repairGitHubCopilotRejection(
   status: number,
@@ -270,6 +314,8 @@ export function repairGitHubCopilotRejection(
 ): RepairedRelayRequest | null {
   if (status !== 400) return null;
   const message = rejectionMessage(errorBody);
+
+  if (refusesStructuredOutputs(message)) return withSchemaInSystemPrompt(request);
 
   const beta = UNKNOWN_BETA.exec(message);
   if (beta && request.inboundBeta !== undefined) {

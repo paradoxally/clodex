@@ -258,6 +258,89 @@ describe('repairGitHubCopilotRejection', () => {
     expect(repaired?.inboundBeta).toBe('oauth-2025-04-20');
   });
 
+  describe('a structured-output refusal', () => {
+    const SCHEMA = {
+      type: 'object',
+      properties: { ok: { type: 'boolean' }, reason: { type: 'string' }, impossible: { type: 'boolean' } },
+      required: ['ok', 'reason'],
+      additionalProperties: false,
+    };
+    // Verbatim from Copilot, answering a Claude Code 2.1.336 hook evaluator request.
+    const refusal = JSON.stringify({
+      error: {
+        code: 400,
+        message: 'Organization Policy constraint constraints/vertexai.allowedPartnerModelFeatures violated for '
+          + '`projects/984370428331` attempting to use a disallowed feature structured_outputs for Partner model '
+          + 'claude-opus-5-5. Please contact your organization administrator to fix this violation by adding '
+          + '`publishers/anthropic/models/claude-opus-5-5:structured_outputs` to the allowed values. For more info, '
+          + 'see https://docs.cloud.google.com/vertex-ai/generative-ai/docs/control-model-access',
+        status: 'FAILED_PRECONDITION',
+      },
+    });
+    const evaluatorBody = (system: unknown, outputConfig: Record<string, unknown> = {}) => ({
+      model: 'cp-opus',
+      max_tokens: 200,
+      ...(system === undefined ? {} : { system }),
+      messages: [{ role: 'user', content: 'Condition: the sky is blue.' }],
+      output_config: { ...outputConfig, format: { type: 'json_schema', schema: SCHEMA } },
+    });
+    const instructionOf = (system: unknown) => (system as any[]).at(-1);
+
+    it('drops the format, keeps effort, and asks for the schema in a new system block', () => {
+      const body = evaluatorBody('You are evaluating a hook.', { effort: 'high' });
+      const repaired = repairGitHubCopilotRejection(400, refusal, {
+        body,
+        inboundBeta: 'oauth-2025-04-20,structured-outputs-2025-12-15,effort-2025-11-24',
+      });
+      expect(repaired?.removed).toBe('output_config.format');
+      expect(repaired?.body.output_config).toEqual({ effort: 'high' });
+      expect(repaired?.inboundBeta).toBe('oauth-2025-04-20,effort-2025-11-24');
+      expect(repaired?.body.system).toEqual([
+        { type: 'text', text: 'You are evaluating a hook.' },
+        { type: 'text', text: expect.stringContaining(JSON.stringify(SCHEMA)) },
+      ]);
+      expect(instructionOf(repaired?.body.system).text).toMatch(/^Reply with only a JSON object .*no.*code fences/is);
+      expect(body.output_config.format).toBeDefined();
+      expect(body.system).toBe('You are evaluating a hook.');
+    });
+
+    it('drops output_config when the format was all it held', () => {
+      const repaired = repairGitHubCopilotRejection(400, refusal, { body: evaluatorBody('s') });
+      expect(repaired?.body).not.toHaveProperty('output_config');
+      expect(repaired?.inboundBeta).toBeUndefined();
+    });
+
+    it('appends after a block array and leaves its cache breakpoints alone', () => {
+      const system = [
+        { type: 'text', text: 'billing header' },
+        { type: 'text', text: 'You are evaluating a hook.', cache_control: { type: 'ephemeral', ttl: '1h' } },
+      ];
+      const repaired = repairGitHubCopilotRejection(400, refusal, { body: evaluatorBody(system) });
+      const sent = repaired?.body.system as any[];
+      expect(sent.slice(0, 2)).toEqual(system);
+      expect(sent).toHaveLength(3);
+      expect(sent[2]).not.toHaveProperty('cache_control');
+      expect(sent[2].type).toBe('text');
+    });
+
+    it('adds the instruction as the only system block when the request had none', () => {
+      const repaired = repairGitHubCopilotRejection(400, refusal, { body: evaluatorBody(undefined) });
+      expect(repaired?.body.system).toEqual([{ type: 'text', text: expect.stringContaining('"required":["ok","reason"]') }]);
+    });
+
+    it('declines a refusal for a request that asked for no structured output', () => {
+      expect(repairGitHubCopilotRejection(400, refusal, request())).toBeNull();
+    });
+
+    it('declines other policy refusals and other statuses', () => {
+      const otherFeature = refusal.replaceAll('structured_outputs', 'web_search');
+      expect(repairGitHubCopilotRejection(400, otherFeature, { body: evaluatorBody('s') })).toBeNull();
+      expect(repairGitHubCopilotRejection(403, refusal, { body: evaluatorBody('s') })).toBeNull();
+      const noPolicy = JSON.stringify({ error: { message: 'structured_outputs is temporarily unavailable' } });
+      expect(repairGitHubCopilotRejection(400, noPolicy, { body: evaluatorBody('s') })).toBeNull();
+    });
+  });
+
   it('declines anything else', () => {
     expect(repairGitHubCopilotRejection(500, envelope('diagnostics: Extra inputs are not permitted'), request())).toBeNull();
     expect(repairGitHubCopilotRejection(400, envelope('nope.deeper: Extra inputs are not permitted'), request())).toBeNull();
@@ -338,6 +421,50 @@ describe('relayAnthropicMessages with the Copilot options', () => {
     expect(sent).toHaveLength(2);
     expect(res.status()).toBe(400);
     expect(res.body()).toContain('model: Extra inputs');
+  });
+
+  it('resends a refused structured-output request once with the schema in the system prompt', async () => {
+    const policy = (model: string) => new Response(JSON.stringify({ error: {
+      code: 400,
+      message: `Organization Policy constraint constraints/vertexai.allowedPartnerModelFeatures violated: disallowed feature structured_outputs for Partner model ${model}.`,
+      status: 'FAILED_PRECONDITION',
+    } }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+    const send = async (fetchMock: ReturnType<typeof vi.fn>) => {
+      vi.stubGlobal('fetch', fetchMock);
+      const res = makeRes();
+      const onRepaired = vi.fn();
+      const body = {
+        model: 'claude-opus-5.5',
+        system: 'Judge the condition.',
+        messages: [{ role: 'user', content: 'hi' }],
+        output_config: { effort: 'low', format: { type: 'json_schema', schema: { type: 'object' } } },
+      };
+      await relayAnthropicMessages(res as never, `${COPILOT.baseUrl}/v1/messages`, body, 'tok', false,
+        withGitHubCopilotRelay({ inboundBeta: 'structured-outputs-2025-12-15,effort-2025-11-24' }, COPILOT, body, onRepaired));
+      const sent = fetchMock.mock.calls.map(([, init]) => ({
+        body: JSON.parse((init as RequestInit).body as string) as Record<string, any>,
+        headers: (init as RequestInit).headers as Record<string, string>,
+      }));
+      return { res, sent, onRepaired };
+    };
+
+    const first = await send(vi.fn().mockResolvedValueOnce(policy('claude-opus-5-5')).mockResolvedValueOnce(ok()));
+    expect(first.sent).toHaveLength(2);
+    expect(first.sent[0]!.body.output_config.format).toEqual({ type: 'json_schema', schema: { type: 'object' } });
+    expect(first.sent[0]!.headers['anthropic-beta']).toBe('structured-outputs-2025-12-15,effort-2025-11-24');
+    expect(first.sent[1]!.body.output_config).toEqual({ effort: 'low' });
+    expect(first.sent[1]!.body.system.at(-1).text).toContain('{"type":"object"}');
+    expect(first.sent[1]!.headers['anthropic-beta']).toBe('effort-2025-11-24');
+    expect(first.onRepaired).toHaveBeenCalledWith('output_config.format', 400);
+    expect(first.res.status()).toBe(200);
+
+    const twice = await send(vi.fn()
+      .mockResolvedValueOnce(policy('claude-opus-5-5'))
+      .mockResolvedValueOnce(policy('claude-opus-5-5-again'))
+      .mockResolvedValue(ok()));
+    expect(twice.sent).toHaveLength(2);
+    expect(twice.res.status()).toBe(400);
+    expect(twice.res.body()).toContain('claude-opus-5-5-again');
   });
 
   it('relays an unrepairable rejection untouched after one call', async () => {
