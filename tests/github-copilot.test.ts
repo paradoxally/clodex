@@ -496,13 +496,16 @@ describe('relayAnthropicMessages with the Copilot options', () => {
       expect(twice.res.body()).toContain('model-d-again');
     });
 
-    it('remembers nothing for a field repair', async () => {
-      const field = await send(vi.fn()
-        .mockResolvedValueOnce(rejection('output_config.effort: Extra inputs are not permitted'))
-        .mockResolvedValueOnce(ok()), 'model-e');
-      expect(field.sent).toHaveLength(2);
-      const later = await send(vi.fn().mockResolvedValue(ok()), 'model-e');
-      expect(later.sent[0]!.body.output_config.format).toBeDefined();
+    it('remembers nothing for a field repair, even one that removes the format', async () => {
+      for (const [message, model] of [
+        ['output_config.effort: Extra inputs are not permitted', 'model-e'],
+        ['output_config.format: Extra inputs are not permitted', 'model-f'],
+      ]) {
+        const field = await send(vi.fn().mockResolvedValueOnce(rejection(message!)).mockResolvedValueOnce(ok()), model!);
+        expect(field.sent).toHaveLength(2);
+        const later = await send(vi.fn().mockResolvedValue(ok()), model!);
+        expect(later.sent[0]!.body.output_config.format).toBeDefined();
+      }
     });
   });
 

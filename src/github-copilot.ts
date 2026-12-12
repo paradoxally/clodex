@@ -304,7 +304,7 @@ function withSchemaInSystemPrompt(request: AnthropicRelayRequest): RepairedRelay
   const { format, ...keptConfig } = config;
   const system = request.body.system;
   if (system !== undefined && typeof system !== 'string' && !Array.isArray(system)) return null;
-  // Without a schema there is nothing to ask for, and a reply in free text fails Claude Code's parse.
+  // Without a schema there is nothing to put in the system prompt in its place.
   if (!isRecord(format.schema)) return null;
 
   const body: Body = { ...request.body };
@@ -383,7 +383,7 @@ export function withGitHubCopilotRelay(
     anchorSafeMessageIds: true,
     repairRejectedRequest: (status, errorBody, request) => {
       const repaired = repairGitHubCopilotRejection(status, errorBody, request);
-      const key = repaired?.removed === 'output_config.format'
+      const key = repaired && refusesStructuredOutputs(rejectionMessage(errorBody))
         ? structuredOutputKey(baseUrl, request.body.model)
         : undefined;
       if (key !== undefined) structuredOutputRefusals.add(key);
