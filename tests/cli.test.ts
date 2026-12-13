@@ -551,7 +551,7 @@ describe('main dispatch', () => {
       expect.objectContaining({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:43124' }),
       'claude-haiku-5.5',
       [],
-      { modFolder: undefined },
+      expect.objectContaining({ modFolder: undefined }),
     );
   });
 
@@ -595,8 +595,9 @@ describe('main dispatch', () => {
       }),
       'anthropic-direct-model',
       [],
-      // No mod ships beside the sources, so this launch carries none.
-      { modFolder: undefined },
+      // No mod ships beside the sources, so this launch carries none. Whether it carries the
+      // settings file depends on whether an earlier test in this file already wrote one.
+      expect.objectContaining({ modFolder: undefined }),
     );
   });
 

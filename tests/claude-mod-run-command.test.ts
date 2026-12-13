@@ -285,6 +285,31 @@ describe('clodex claude --proxy', () => {
   });
 });
 
+describe('clodex claude with clodex\'s generated Claude Code settings', () => {
+  it('passes the settings file to a launch that gets the mod, and none to one below the floor', async () => {
+    await withFreshHome(async home => {
+      stubProxyMode();
+      const settings = join(home, 'claude-settings.json');
+      writeFileSync(settings, '{}\n');
+      expect(await runClaudeCommand(parseArgs(['claude', '--proxy', '--', '-p', 'hi']))).toBe(0);
+      expect(launched().options).toEqual({ modFolder: modFolder(), settingsFile: settings });
+
+      vi.mocked(launchClaude).mockClear();
+      vi.mocked(probeClaudeVersion).mockResolvedValue('2.1.323');
+      expect(await runClaudeCommand(parseArgs(['claude', '--proxy', '--', '-p', 'hi']))).toBe(0);
+      expect(launched().options).toEqual({ modFolder: undefined });
+    });
+  });
+
+  it('passes nothing while no save or launch has written the file yet', async () => {
+    await withFreshHome(async () => {
+      stubProxyMode();
+      expect(await runClaudeCommand(parseArgs(['claude', '--proxy', '--', '-p', 'hi']))).toBe(0);
+      expect(launched().options).toEqual({ modFolder: modFolder() });
+    });
+  });
+});
+
 describe('clodex claude --endpoint', () => {
   it('launches with the mod, its own gateway\'s bridge, and its model\'s window as the seed', async () => {
     stubEndpointLaunch();

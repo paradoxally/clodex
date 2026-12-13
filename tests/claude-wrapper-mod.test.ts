@@ -128,6 +128,12 @@ afterAll(() => {
   rmSync(buildRoot, { recursive: true, force: true });
 });
 
+/**
+ * The patched-wrapper fixture runs a real `clodex patch`, which writes clodex's Claude Code settings
+ * beside the runtime file, so an unpatched launch at the mod's floor also gets `--settings`.
+ */
+const settingsArgs = (): string[] => ['--settings', join(clodexHome, 'claude-settings.json')];
+
 beforeEach(() => {
   // Real path: the wrapper compares canonical folders, and macOS hands out /var → /private/var.
   testRoot = realpathSync(mkdtempSync(join(tmpdir(), 'clodex-wrapper-mod-test-')));
@@ -744,7 +750,7 @@ describe('clodex-claude VS Code fallback with the mod', () => {
     expect(result).toMatchObject({ code: 0, signal: null, stderr: '' });
     expect(JSON.parse(result.stdout)).toMatchObject({
       identity: 'extension-bundle',
-      args: ['--plugin-dir', modFolder(), ...args],
+      args: ['--plugin-dir', modFolder(), ...settingsArgs(), ...args],
     });
   });
 
@@ -758,7 +764,7 @@ describe('clodex-claude VS Code fallback with the mod', () => {
     const result = await run([handedInPath, ...args], vscode);
 
     expect(result).toMatchObject({ code: 0, signal: null });
-    expect(JSON.parse(result.stdout)).toMatchObject({ identity: 'extension-bundle', args });
+    expect(JSON.parse(result.stdout)).toMatchObject({ identity: 'extension-bundle', args: [...settingsArgs(), ...args] });
     expect(result.stderr.trimEnd().split('\n')).toEqual([MOD_SETUP_FAILED_NOTICE]);
   });
 
@@ -870,7 +876,7 @@ describe('clodex-claude VS Code fallback with the mod', () => {
     expect(helper).toMatchObject({ code: 0, signal: null, stderr: '' });
     expect(JSON.parse(helper.stdout)).toMatchObject({
       identity: 'extension-bundle',
-      args: ['--plugin-dir', modFolder(), ...helperArgs],
+      args: ['--plugin-dir', modFolder(), ...settingsArgs(), ...helperArgs],
     });
 
     const auth = await run([handedInPath, 'auth', 'status', '--json'], vscode);
@@ -911,7 +917,7 @@ describe('clodex-claude VS Code: the patched copy or the extension\'s own with t
     const { result, launched } = await runVsCode(handedInPath);
     expect(launched).toMatchObject({
       identity: 'extension-bundle',
-      args: ['--plugin-dir', modFolder(), ...chatArgs],
+      args: ['--plugin-dir', modFolder(), ...settingsArgs(), ...chatArgs],
       env: {
         CLAUDE_ENV_FILE: envFile(),
         CLODEX_MOD_ID: modId,
@@ -978,7 +984,7 @@ describe('clodex-claude VS Code: the patched copy or the extension\'s own with t
     const { launched } = await runVsCode(handedInPath);
     expect(launched).toMatchObject({
       identity: 'extension-bundle',
-      args: ['--plugin-dir', modFolder(), ...chatArgs],
+      args: ['--plugin-dir', modFolder(), ...settingsArgs(), ...chatArgs],
       env: {
         CLAUDE_ENV_FILE: null,
         CLODEX_MOD_ID: modId,

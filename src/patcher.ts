@@ -131,6 +131,7 @@ import {
   writeClaudeRuntimeFile,
   type ClaudeRuntimeFile,
 } from './claude-runtime.js';
+import { buildClaudeCodeSettings, writeClaudeSettingsFile } from './claude-settings.js';
 
 // ── Manifest ────────────────────────────────────────────────────────────────
 
@@ -203,8 +204,9 @@ export function computeBinaryPatchConfigHash(localPatchIdentity?: string): strin
 }
 
 /**
- * Rewrite the runtime file from the saved favorites, aliases and enabled providers. Returns whether
- * it changed. A patched Claude Code picks the result up at its next start.
+ * Rewrite the runtime file, and the settings file an unpatched Claude Code gets with `--settings`,
+ * from the saved favorites, aliases and enabled providers. Returns whether the runtime file changed.
+ * Either Claude Code picks the result up at its next start.
  */
 export function refreshClaudeRuntimeFile(): {
   changed: boolean;
@@ -213,7 +215,9 @@ export function refreshClaudeRuntimeFile(): {
 } {
   const desired = readClaudeRuntimeInputs();
   const file = buildClaudeRuntimeFile(desired.config, desired.metaById);
-  return { changed: writeClaudeRuntimeFile(file), file, desired };
+  const changed = writeClaudeRuntimeFile(file);
+  writeClaudeSettingsFile(buildClaudeCodeSettings(file));
+  return { changed, file, desired };
 }
 
 /**

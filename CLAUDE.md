@@ -185,6 +185,8 @@ These bite from outside the subsystem that owns them, so they live here rather t
   Code 2.1.324 and later, `--plugin-dir <folder>` in front of the arguments, naming clodex's mod
   materialised under `$CLODEX_HOME/claude-mod/`. The mod also travels in `CLAUDE_CODE_PLUGIN_DIRS`,
   which is all a launch gets when its first argument is a Claude Code command word or entry flag.
+  An unpatched launch at that floor also gets `--settings $CLODEX_HOME/claude-settings.json`
+  (`src/claude-settings.ts`): clodex's own file, never one under `~/.claude`.
 - **tweakcc's current node-lief loaders import prebuilds by path.** The old direct
   `node-gyp-build` dependency is no longer needed. npm users have no lockfile: a new node-lief
   1.x resolved at install time can repeat the 1.3.1 fault without a clodex change. If a fresh

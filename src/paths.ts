@@ -45,6 +45,11 @@ export function getProvidersPath(env: HomeEnv = process.env): string {
   return join(getAppHome(env), 'providers.json');
 }
 
+/** The settings file an unpatched Claude Code gets with `--settings` (`src/claude-settings.ts`). */
+export function getClaudeSettingsPath(env: HomeEnv = process.env): string {
+  return join(getAppHome(env), 'claude-settings.json');
+}
+
 export function getCredentialCleanupPath(env: HomeEnv = process.env): string {
   return join(getAppHome(env), 'credential-cleanup.json');
 }

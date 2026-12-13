@@ -263,6 +263,29 @@ the mod cannot route it refuses with a reason; it never lets a tagged agent run 
   version, size and hash, and a manifest without a hash is not patched; the
   wrapper: the VS Code selector's verdict where it settled the bytes, else size then hash of the
   file the spawn starts).
+- **clodex's generated Claude Code settings (`src/claude-settings.ts`).** The fork's patch-only
+  model features, re-expressed as native settings for a Claude Code clodex has not patched:
+  `modelPicker.options` (one row per alias, the rows PATCH 5 bakes, from `claude.pickerOptions` of
+  the runtime file) and `modelSettings.<alias and id>` with `autoCompactWindow` (≥ 100,000, the
+  floor Claude Code accepts; a 200k window is stated outright, since an unknown model defaults to
+  1M on 2.1.346), `maxEffortLevel` (top of the model's ladder) and `effortLevel`. A row whose model
+  has no controllable effort gets `behavesAs: claude-haiku-4-5`: measured on 2.1.346, that row shows
+  "Effort not supported", sends no `output_config.effort` and a budget `thinking`, still sends the
+  row's own model id, and `/context` still reads the window from `autoCompactWindow`. It never sets
+  `availableModels`, `deniedModels` or `modelOverrides`, which make the mod refuse every tag.
+  `refreshClaudeRuntimeFile` writes it beside `claude-runtime.json` on every state save and launch.
+  Claude Code pins a `--settings` file's content at launch (`flagSettingsFilePinnedContent`, in
+  2.1.336 and 2.1.346; a mid-session rewrite left `/model` unchanged on 2.1.346, a relaunch showed
+  it), so a change reaches the next session, as the runtime file always did. It is passed as
+  `--settings <file>` in front of the argv (`withSettingsArg`, same first-word rule as
+  `--plugin-dir`; not on a cmd.exe spawn) only when `wantsClaudeSettings(plan)`: the plan is `inject`
+  or `no-mod`, both of which mean at or above the floor and not patched. A patched binary already
+  has the rows, so the settings would list each model twice; a switched-off plan is not told the
+  patch state, so it gets none. A launch that already carries `--settings` (the user's, or a
+  background agent relaunched through the process wrapper with the parent's) keeps its own. The
+  wrapper only checks the file exists; it never builds it. Managed settings beat it: a managed
+  `modelPicker` replaces the rows, and a managed `effortLevel` replaces each model's default while
+  the per-model cap still applies.
 - **A forced subagent model.** While `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` is true (`1`/`true`/`yes`/
   `on`), Claude Code drops every agent's own model — the Agent tool's, a definition's, the one a
   hook sets, a Workflow `agent()`'s (that one before any hook sees it) — and runs the agent on

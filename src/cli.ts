@@ -2,7 +2,7 @@
 import pc from 'picocolors';
 import { relayIntro, relayOutro, providerSelectOption, fmtModel, fmtEnabledStar, formatModelLabel } from './ui.js';
 import * as p from '@clack/prompts';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { findClaudeBinary, launchClaude } from './launch.js';
 import { detectConflicts, buildChildEnv, buildHttpProxyChildEnv } from './env.js';
@@ -94,6 +94,8 @@ import { runPatchCommand, runLaunchPatchCheck, refreshClaudeRuntimeFile } from '
 import { onClodexStateSaved } from './state-saved.js';
 import { getClaudeRuntimePath } from './claude-runtime.js';
 import { bridgeFilePath } from './claude-mod-bridge.js';
+import { wantsClaudeSettings } from './claude-mod-inject.js';
+import { getClaudeSettingsPath } from './paths.js';
 import {
   claudeModLaunchBase,
   claudeModLaunchEnv,
@@ -842,6 +844,13 @@ function startSingleModelGateway(
   );
 }
 
+function launchOptions(
+  mod: MaterialisedClaudeMod | null,
+  settingsFile: string | undefined,
+): { modFolder?: string; settingsFile?: string } {
+  return { modFolder: mod?.folder, ...(settingsFile === undefined ? {} : { settingsFile }) };
+}
+
 /** Where a launch reports a problem: its terminal log, or stderr when stdout belongs to an agent protocol. */
 function reportLaunchProblem(agentStdout: boolean): (message: string) => void {
   return message => {
@@ -858,6 +867,7 @@ async function launchClaudeViaCatalog(
   trace: boolean,
   claudeArgs: string[],
   mod: MaterialisedClaudeMod | null,
+  settingsFile?: string,
 ): Promise<number> {
   reportInactiveCatalogAliases(modelAliases);
   let proxyHandle: ProxyHandle;
@@ -902,7 +912,7 @@ async function launchClaudeViaCatalog(
     }),
     claudeCodeClientModelId(startingRoute.aliasId, contextWindow),
     [...traceArgs, ...claudeArgs],
-    { modFolder: mod?.folder },
+    launchOptions(mod, settingsFile),
   );
   proxyHandle.close();
   if (trace) printTraceLog(debugLogPath);
@@ -1339,6 +1349,7 @@ async function runClaudeHttpProxyCommand(
   claudeArgs: string[],
   agentStdout: boolean,
   mod: MaterialisedClaudeMod | null,
+  settingsFile?: string,
 ): Promise<number> {
   if (parsed.launchProvider || parsed.launchModel) {
     p.log.error('--provider/--model select endpoint-mode routes and cannot be combined with --proxy.');
@@ -1444,7 +1455,7 @@ async function runClaudeHttpProxyCommand(
       claudeModLaunchEnv(childEnv, mod, { path: bridgePath, seed: proxyLaunchSeed(bridgePath, childEnv, claudeArgs) }, true),
       undefined,
       [...traceArgs, ...claudeArgs],
-      { modFolder: mod?.folder },
+      launchOptions(mod, settingsFile),
     );
     if (debugLogPath) printTraceLog(debugLogPath);
     return exitCode;
@@ -1508,9 +1519,13 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
     claudePath,
     versionFile,
   });
+  // Written by the patch check's refresh above, or by any earlier save; a dry run only previews it.
+  const settingsFile = wantsClaudeSettings(modPlan) && existsSync(getClaudeSettingsPath())
+    ? getClaudeSettingsPath()
+    : undefined;
 
   if (bridgeMode === 'proxy') {
-    return runClaudeHttpProxyCommand(parsed, claudeArgs, agentStdout, mod);
+    return runClaudeHttpProxyCommand(parsed, claudeArgs, agentStdout, mod, settingsFile);
   }
 
   const prefs = dryRun ? {} as ReturnType<typeof loadPreferences> : loadPreferences();
@@ -1726,6 +1741,7 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
       trace,
       claudeArgs,
       mod,
+      settingsFile,
     );
   }
 
@@ -1866,7 +1882,7 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
     }),
     claudeCodeClientModelId(selectedModel.id, selectedModel.contextWindow),
     [...traceArgs, ...claudeArgs],
-    { modFolder: mod?.folder },
+    launchOptions(mod, settingsFile),
   );
   proxyHandle?.close();
   if (trace) printTraceLog(debugLogPath);

@@ -90,6 +90,22 @@ describe('refreshClaudeRuntimeFile', () => {
     })]);
   });
 
+  it('writes the Claude Code settings beside it from the same list, so a disabled provider\'s rows go too', () => {
+    writeState(false);
+
+    refreshClaudeRuntimeFile();
+
+    const settings = JSON.parse(readFileSync(join(home, 'claude-settings.json'), 'utf8'));
+    expect(settings.modelPicker.options.map((row: { model: string }) => row.model)).toEqual(['luna6']);
+    expect(settings.modelSettings.luna6.autoCompactWindow).toBe(922_000);
+    expect(settings.modelSettings).not.toHaveProperty('flash');
+
+    writeState(true);
+    refreshClaudeRuntimeFile();
+    const enabled = JSON.parse(readFileSync(join(home, 'claude-settings.json'), 'utf8'));
+    expect(enabled.modelPicker.options.map((row: { model: string }) => row.model)).toEqual(['luna6', 'flash']);
+  });
+
   it('keeps a favorite whose provider is not in the registry, as the patch always has', () => {
     writeState();
     const config = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));

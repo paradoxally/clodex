@@ -254,6 +254,31 @@ export function withPluginDirArg(argv: readonly string[], folder: string): strin
 }
 
 /**
+ * Whether a launch gets clodex's generated `--settings` (`src/claude-settings.ts`): only where the
+ * plan found Claude Code at or above the mod's floor and not patched. A patched binary already lists
+ * clodex models in `/model`, so the settings rows would show each one twice. A switched-off launch
+ * is not told the patch state, so it gets none either.
+ */
+export function wantsClaudeSettings(plan: ClaudeModPlan): boolean {
+  return plan.kind === 'inject' || plan.reason === 'no-mod';
+}
+
+/**
+ * Put `--settings <file>` in front of `argv`, on the same terms as `withPluginDirArg`. A launch that
+ * already passes `--settings` keeps its own: Claude Code takes one flag file, and a background agent
+ * relaunched through the process wrapper arrives carrying the parent's.
+ */
+export function withSettingsArg(argv: readonly string[], file: string): string[] {
+  const first = argv[0];
+  if (first !== undefined && (CLAUDE_ENTRY_FLAGS.has(first) || CLAUDE_COMMAND_WORDS.has(first))) return [...argv];
+  for (const arg of argv) {
+    if (arg === '--') break;
+    if (arg === '--settings' || arg.startsWith('--settings=')) return [...argv];
+  }
+  return ['--settings', file, ...argv];
+}
+
+/**
  * Whether the window is free for clodex to seed: unset, in any spelling. Windows environment names
  * are case-insensitive, and when a spawn env holds two spellings Node keeps the one that sorts
  * first, so an uppercase seed would beat a caller's lowercase value. As `claimGatewayHintHeaders`

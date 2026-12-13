@@ -2,7 +2,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { findClaudeBinary } from './claude-binary.js';
-import { withPluginDirArg } from './claude-mod-inject.js';
+import { withPluginDirArg, withSettingsArg } from './claude-mod-inject.js';
 import { forwardsInterruptToChild, planClaudeSpawn } from './claude-spawn.js';
 import {
   emitParentNotice,
@@ -37,6 +37,8 @@ export function launchClaude(
   options: {
     /** clodex's Claude Code mod folder for this launch: `--plugin-dir` goes in front of the argv. */
     modFolder?: string;
+    /** clodex's generated Claude Code settings for this launch: `--settings` goes in front. */
+    settingsFile?: string;
   } = {},
 ): Promise<number> {
   return new Promise((resolve) => {
@@ -52,9 +54,9 @@ export function launchClaude(
     const plan = planClaudeSpawn(process.platform, claudePath, true);
     // No clodex-added argument crosses a cmd.exe command line, which would split a path with a
     // space in it; a shell spawn carries the mod in the environment alone.
-    const args = options.modFolder === undefined || plan.shell
-      ? buildClaudeArgs(model, extraArgs)
-      : withPluginDirArg(buildClaudeArgs(model, extraArgs), options.modFolder);
+    let args = buildClaudeArgs(model, extraArgs);
+    if (!plan.shell && options.settingsFile !== undefined) args = withSettingsArg(args, options.settingsFile);
+    if (!plan.shell && options.modFolder !== undefined) args = withPluginDirArg(args, options.modFolder);
 
     const debugFileIdx = extraArgs.indexOf('--debug-file');
     const debugLogPath = debugFileIdx !== -1 && extraArgs[debugFileIdx + 1] ? extraArgs[debugFileIdx + 1] : undefined;

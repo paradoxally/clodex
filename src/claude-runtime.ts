@@ -193,7 +193,11 @@ export function writeClaudeRuntimeFile(
   file: ClaudeRuntimeFile,
   path: string = getClaudeRuntimePath(),
 ): boolean {
-  const payload = `${JSON.stringify(file, null, 2)}\n`;
+  return writeFileIfChanged(path, `${JSON.stringify(file, null, 2)}\n`);
+}
+
+/** The publish-by-rename write `writeClaudeRuntimeFile` describes, for any of clodex's own files. */
+export function writeFileIfChanged(path: string, payload: string): boolean {
   try {
     if (readFileSync(path, 'utf8') === payload) return false;
   } catch {

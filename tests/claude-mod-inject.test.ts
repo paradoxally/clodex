@@ -12,8 +12,10 @@ import {
   planClaudeMod,
   reachesClaudeModFloor,
   scrubInheritedModEnv,
+  wantsClaudeSettings,
   withClaudeModEnv,
   withPluginDirArg,
+  withSettingsArg,
 } from '../src/claude-mod-inject.js';
 import firstWords from './fixtures/claude-argv-first-words.json' with { type: 'json' };
 
@@ -249,5 +251,40 @@ describe('the decision', () => {
       expect(claudeModSwitchedOff({}, value), `config ${value}`).toBe(false);
     }
     expect(claudeModSwitchedOff({}, 0)).toBe(false);
+  });
+});
+
+describe('clodex\'s generated settings on a launch', () => {
+  const shipped = { id: 'abcdefabcdef', files: new Map() };
+  const facts = { switchedOff: false, version: '2.1.346', patchState: 'not-patched' as const, shipped };
+  const file = '/home/u/.clodex/claude-settings.json';
+
+  it('goes to an unpatched Claude Code at the floor, with or without the mod, and nowhere else', () => {
+    expect(wantsClaudeSettings(planClaudeMod(facts))).toBe(true);
+    expect(wantsClaudeSettings(planClaudeMod({ ...facts, shipped: null }))).toBe(true);
+    expect(wantsClaudeSettings(planClaudeMod({ ...facts, patchState: 'current' }))).toBe(false);
+    expect(wantsClaudeSettings(planClaudeMod({ ...facts, patchState: 'stale-config' }))).toBe(false);
+    expect(wantsClaudeSettings(planClaudeMod({ ...facts, version: '2.1.323' }))).toBe(false);
+    expect(wantsClaudeSettings(planClaudeMod({ ...facts, switchedOff: true }))).toBe(false);
+  });
+
+  it('goes in front of a prompt or flag launch, on the same first words as the mod folder', () => {
+    const ownSettings = (argv: string[]) => argv.some(arg => arg === '--settings' || arg.startsWith('--settings='));
+    expect(firstWords.prompts.some(ownSettings)).toBe(true);
+    for (const argv of firstWords.prompts) {
+      expect(withSettingsArg(argv, file), argv.join(' ')).toEqual(ownSettings(argv) ? argv : ['--settings', file, ...argv]);
+    }
+    for (const argv of [...firstWords.becomesPromptWithFlag, ...firstWords.failsWithFlag]) {
+      expect(withSettingsArg(argv, file), argv.join(' ')).toEqual(argv);
+    }
+  });
+
+  it('leaves a launch that already passes --settings with its own, in either spelling', () => {
+    expect(withSettingsArg(['--settings', '/mine.json', '-p', 'hi'], file)).toEqual(['--settings', '/mine.json', '-p', 'hi']);
+    expect(withSettingsArg(['-p', 'hi', '--settings={"a":1}'], file)).toEqual(['-p', 'hi', '--settings={"a":1}']);
+  });
+
+  it('reads a --settings after -- as prompt text, not as a flag', () => {
+    expect(withSettingsArg(['-p', '--', '--settings'], file)).toEqual(['--settings', file, '-p', '--', '--settings']);
   });
 });

@@ -18,7 +18,9 @@ import {
   readClaudeModSwitch,
   scrubInheritedModEnv,
   withClaudeModEnv,
+  wantsClaudeSettings,
   withPluginDirArg,
+  withSettingsArg,
   type ClaudeModPlan,
 } from './claude-mod-inject.js';
 import { materialiseClaudeMod, readShippedClaudeMod } from './claude-mod-package.js';
@@ -26,7 +28,7 @@ import { planClaudeSpawn } from './claude-spawn.js';
 import { cachedClaudeVersion, claudeVersionForLaunch } from './claude-version-cache.js';
 import { loadPreferences } from './config.js';
 import { managedModNotice, readManagedModPolicy, type ManagedModPolicy } from './managed-mod-policy.js';
-import { getConfigPath } from './paths.js';
+import { getClaudeSettingsPath, getConfigPath } from './paths.js';
 import { sha256File } from './patch-backup.js';
 import { readPatchManifest } from './patch-manifest.js';
 import type { ServerRuntimeState } from './server-runtime.js';
@@ -113,11 +115,17 @@ export async function wrapperClaudeModLaunch(options: {
 }): Promise<WrapperLaunch> {
   const env = releaseInheritedBashEnv(scrubInheritedModEnv(options.env, options.inherited), options.inherited);
   const { plan, version } = await decide(options);
+  // The wrapper never builds the file: every save and every `clodex claude` launch rewrites it. As
+  // with `--plugin-dir`, a binary that did not answer as Claude Code keeps its argv untouched.
+  const settingsFile = getClaudeSettingsPath(options.inherited);
+  const args = version !== null && wantsClaudeSettings(plan) && existsSync(settingsFile)
+    ? withSettingsArg(options.args, settingsFile)
+    : [...options.args];
   const mod = plan.kind === 'inject' ? materialiseClaudeMod(plan.mod) : null;
   if (!mod) {
     return {
       env,
-      args: [...options.args],
+      args,
       plan,
       modLoaded: false,
       modSetupFailed: claudeModSetupFailed(plan),
@@ -143,7 +151,7 @@ export async function wrapperClaudeModLaunch(options: {
     // A binary that did not answer as Claude Code (an unknown version) gets the mod through the
     // environment only: its argv is never edited, since `--plugin-dir` in front of another
     // program's arguments (a `node` running a script, say) breaks it.
-    args: version === null ? [...options.args] : withPluginDirArg(options.args, mod.folder),
+    args: version === null ? args : withPluginDirArg(args, mod.folder),
     plan,
     modLoaded: true,
     modSetupFailed: false,

@@ -289,10 +289,26 @@ describe('launchClaude on Windows', () => {
     ]);
   });
 
+  it('puts clodex\'s settings file in front of a direct spawn, beside the mod folder', async () => {
+    const prefix = npmPrefix('npm prefix', NATIVE_LAUNCHERS);
+    process.env.CLODEX_CLAUDE_PATH = join(prefix, 'claude.cmd');
+    const folder = join(root, 'clodex home', 'claude-mod', 'abcdefabcdef');
+    const settingsFile = join(root, 'clodex home', 'claude-settings.json');
+    await asWindows(() => launchClaude({}, 'sol', ['-p', 'hi'], { modFolder: folder, settingsFile }));
+    expect(spawned.calls).toEqual([{
+      file: installedExe(prefix),
+      args: ['--plugin-dir', folder, '--settings', settingsFile, '--model', 'sol', '-p', 'hi'],
+      shell: false,
+    }]);
+  });
+
   it('adds no argument of clodex\'s to a spawn through cmd.exe', async () => {
     const launcher = unfollowableCmd();
     process.env.CLODEX_CLAUDE_PATH = launcher;
-    await asWindows(() => launchClaude({}, undefined, ['-p', 'hi'], { modFolder: join(root, 'clodex home', 'mod') }));
+    await asWindows(() => launchClaude({}, undefined, ['-p', 'hi'], {
+      modFolder: join(root, 'clodex home', 'mod'),
+      settingsFile: join(root, 'clodex home', 'claude-settings.json'),
+    }));
     expect(spawned.calls).toEqual([{ file: launcher, args: ['-p', 'hi'], shell: true }]);
   });
 
