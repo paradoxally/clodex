@@ -486,6 +486,17 @@ describe('relayAnthropicMessages with the Copilot options', () => {
       }
     });
 
+    it('keeps the beta for a remembered model when the body still carries its format', async () => {
+      await send(vi.fn().mockResolvedValueOnce(policy('model-g')).mockResolvedValueOnce(ok()), 'model-g');
+      const relayed = (body: Record<string, unknown>) => withGitHubCopilotRelay(
+        { inboundBeta: 'structured-outputs-2025-12-15,effort-2025-11-24' }, COPILOT, body).inboundBeta;
+      const noSchema = anthropicBodyForUpstream(
+        { model: 'model-g', output_config: { format: { type: 'json_schema' } } } as Record<string, unknown>, COPILOT);
+      expect(noSchema.output_config).toEqual({ format: { type: 'json_schema' } });
+      expect(relayed(noSchema)).toBe('structured-outputs-2025-12-15,effort-2025-11-24');
+      expect(relayed({ model: 'model-g' })).toBe('effort-2025-11-24');
+    });
+
     it('never resends twice: a second refusal reaches the client', async () => {
       const twice = await send(vi.fn()
         .mockResolvedValueOnce(policy('model-d'))

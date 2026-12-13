@@ -287,6 +287,10 @@ function structuredOutputKey(baseUrl: string, model: unknown): string | undefine
   return typeof model === 'string' ? `${baseUrl}\u0000${model}` : undefined;
 }
 
+function hasOutputFormat(body: Body): boolean {
+  return isRecord(body.output_config) && 'format' in body.output_config;
+}
+
 function refusedStructuredOutput(baseUrl: string, model: unknown): boolean {
   const key = structuredOutputKey(baseUrl, model);
   return key !== undefined && structuredOutputRefusals.has(key);
@@ -372,7 +376,7 @@ export function withGitHubCopilotRelay(
   const inboundBeta = gitHubCopilotBetaHeader(options.inboundBeta);
   return {
     ...options,
-    inboundBeta: refusedStructuredOutput(baseUrl, body.model)
+    inboundBeta: refusedStructuredOutput(baseUrl, body.model) && !hasOutputFormat(body)
       ? withoutBetas(inboundBeta, name => name.startsWith('structured-outputs-'))
       : inboundBeta,
     extraHeaders: { ...options.extraHeaders, ...gitHubCopilotRequestHeaders(body) },
