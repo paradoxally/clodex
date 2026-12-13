@@ -6,6 +6,7 @@ import { buildClaudeRuntimeFile } from '../src/claude-runtime.js';
 import {
   MIN_AUTO_COMPACT_WINDOW,
   NO_EFFORT_STAND_IN,
+  NO_EFFORT_STAND_IN_WINDOW,
   buildClaudeCodeSettings,
 } from '../src/claude-settings.js';
 import type { PatchScriptModelConfig } from '../src/native-effort.js';
@@ -37,12 +38,23 @@ describe('buildClaudeCodeSettings picker rows', () => {
 
   it('marks a model with no effort ladder as the built-in model that has none, so its row offers no effort', () => {
     const settings = settingsFor({
-      'clodex:github-copilot:claude-haiku-4.5': { alias: 'cphaiku', name: 'Claude Haiku 4.5', provider: 'GitHub Copilot' },
-      'clodex:github-copilot:claude-opus-5.5': { alias: 'cp-opus', name: 'Claude Opus 5.5', provider: 'GitHub Copilot', effort: COPILOT_LADDER },
+      'clodex:github-copilot:claude-haiku-4.5': { alias: 'cphaiku', name: 'Claude Haiku 4.5', provider: 'GitHub Copilot', context: 144_000 },
+      'clodex:github-copilot:claude-opus-5.5': { alias: 'cp-opus', name: 'Claude Opus 5.5', provider: 'GitHub Copilot', effort: COPILOT_LADDER, context: 144_000 },
     });
     const rows = settings.modelPicker!.options;
     expect(rows.find(row => row.model === 'cphaiku')?.behavesAs).toBe(NO_EFFORT_STAND_IN);
     expect(rows.find(row => row.model === 'cp-opus')).not.toHaveProperty('behavesAs');
+  });
+
+  it('keeps the slider on a model without effort whose window the stand-in would cap, or is unknown', () => {
+    const settings = settingsFor({
+      'clodex:x:exactly-cap': { alias: 'cap', context: NO_EFFORT_STAND_IN_WINDOW + 1 },
+      'clodex:x:at-cap': { alias: 'at' },
+      'clodex:opencode-go:deepseek-v4.1-flash': { alias: 'deepseek', context: 1_000_000 },
+      'clodex:x:unknown': { alias: 'unknown' },
+    }, { 'clodex:x:at-cap': NO_EFFORT_STAND_IN_WINDOW });
+    const behaves = Object.fromEntries(settings.modelPicker!.options.map(row => [row.model, row.behavesAs]));
+    expect(behaves).toEqual({ cap: undefined, at: NO_EFFORT_STAND_IN, deepseek: undefined, unknown: undefined });
   });
 
   it('lists no row for a model known only by its id, matching the patched picker', () => {

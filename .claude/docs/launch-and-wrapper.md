@@ -269,9 +269,15 @@ the mod cannot route it refuses with a reason; it never lets a tagged agent run 
   the runtime file) and `modelSettings.<alias and id>` with `autoCompactWindow` (≥ 100,000, the
   floor Claude Code accepts; a 200k window is stated outright, since an unknown model defaults to
   1M on 2.1.346), `maxEffortLevel` (top of the model's ladder) and `effortLevel`. A row whose model
-  has no controllable effort gets `behavesAs: claude-haiku-4-5`: measured on 2.1.346, that row shows
-  "Effort not supported", sends no `output_config.effort` and a budget `thinking`, still sends the
-  row's own model id, and `/context` still reads the window from `autoCompactWindow`. It never sets
+  has no controllable effort and a known window ≤ 200k gets `behavesAs: claude-haiku-4-5`: measured
+  on 2.1.346, that row shows "Effort not supported", sends no `output_config.effort` and a budget
+  `thinking` (the translated path reads neither), and still sends the row's own model id. The catch,
+  also measured: every built-in model without effort (Haiku 4.5, Sonnet 4.5 and 4, Opus 4.1, with or
+  without `[1m]`) caps the compaction window at 200k, and Claude Code applies a row's `behavesAs` to
+  its name wherever it appears, so `--model deepseek` and a subagent the mod starts as `deepseek`
+  would compact at 200k too. A `[1m]` row name lifts the cap for the picked row only. So a model
+  with a larger or unknown window keeps the slider, and its effort is sent as on any unpatched
+  Claude Code. It never sets
   `availableModels`, `deniedModels` or `modelOverrides`, which make the mod refuse every tag.
   `refreshClaudeRuntimeFile` writes it beside `claude-runtime.json` on every state save and launch.
   Claude Code pins a `--settings` file's content at launch (`flagSettingsFilePinnedContent`, in
