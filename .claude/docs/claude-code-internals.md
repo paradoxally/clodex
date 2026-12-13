@@ -907,6 +907,27 @@ tool to Anthropic as `claude-haiku-5-5`, body otherwise untouched, on the client
 Endpoint mode has no Claude credential and refuses the request instead
 (`GITHUB_COPILOT_SEARCH_UNAVAILABLE`).
 
+## Hook and `/goal` evaluator replies (verified 2.1.336, darwin-arm64)
+
+Prompt hooks and the `/goal` stop check send one request with
+`outputFormat: {type: "json_schema", schema: {ok: boolean, reason: string, impossible?: boolean}}`,
+which goes out as `output_config.format` plus the `structured-outputs-2025-12-15` beta. The
+evaluator tries Haiku first, then the session model.
+
+**How the reply is read.** The text blocks are joined and trimmed, one leading ```` ```lang ```` and
+one trailing ```` ``` ```` are stripped, and the rest goes through a strict JSON parse. Nothing pulls
+an object out of surrounding prose, so a reply with any other text fails as "JSON validation failed".
+The parsed object is then checked against the same `{ok, reason?, impossible?}` shape in zod. The
+evaluator's own system prompt already asks for that JSON object, so a request without
+`output_config.format` still gets a reply it can read.
+
+**Its own structured-output fallback.** Claude Code drops `output_config.format`, retries, and
+latches the model as unsupported for the rest of the process only when a 400's message contains
+`output_config.format: extra inputs are not permitted` or the token `structured_outputs_unsupported`,
+or when the `structured-outputs-2025-12-15` beta is rejected. GitHub Copilot's policy refusal
+("disallowed feature structured_outputs") matches none of them, which is why clodex repairs it
+(`src/github-copilot.ts`).
+
 ## Things that looked like clodex bugs and were not (not version-specific)
 
 - **"Concurrent subagents died at turn 2" was not unknown-model classification.** The agents' first
