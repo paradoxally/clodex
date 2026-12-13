@@ -1,10 +1,11 @@
 // tests/cli.test.ts
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { stripVTControlCharacters } from 'node:util';
 import * as p from '@clack/prompts';
 import { parseArgs, rootHelpText, claudeHelpText, serverHelpText, modelsHelpText, patchHelpText, installVscodeLauncherHelpText, main, runClaudeCommand } from '../src/cli.js';
 import { VERSION } from '../src/constants.js';
 import { fetchProviderCatalog, resolveLocalProviderApiKey, selectionWarningAlreadyPrinted } from '../src/provider-catalog.js';
-import { startProxy } from '../src/proxy.js';
+import { startProxyCatalog } from '../src/proxy.js';
 import { launchClaude } from '../src/launch.js';
 
 vi.mock('../src/launch.js', async importOriginal => {
@@ -18,7 +19,7 @@ vi.mock('../src/launch.js', async importOriginal => {
 
 vi.mock('../src/proxy.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/proxy.js')>();
-  return { ...actual, startProxy: vi.fn() };
+  return { ...actual, startProxyCatalog: vi.fn(actual.startProxyCatalog) };
 });
 
 vi.mock('../src/first-run.js', async importOriginal => {
@@ -310,6 +311,35 @@ describe('help text', () => {
     expect(patchHelpText()).toContain('executes trusted JavaScript');
   });
 
+  it('describes clodex patch as deprecated and the mod as its replacement', () => {
+    // Help text is hard-wrapped, so compare with every run of whitespace collapsed.
+    const flat = (text: string) => stripVTControlCharacters(text).replace(/\s+/g, ' ');
+    const patch = flat(patchHelpText());
+    expect(patch).toContain('Deprecated: clodex patch will be removed in a future release.');
+    expect(patch).toContain('From Claude Code 2.1.324, clodex claude and clodex-claude load clodex\'s '
+      + 'Claude Code mod instead, which changes nothing in the binary, and leave it out of a binary that '
+      + 'carries a clodex patch: run clodex patch --restore to return to stock.');
+    expect(patch).toContain('"claudeMod": "off"');
+    expect(patch).toContain('CLODEX_CLAUDE_MOD=off');
+    expect(patch).toContain('From 2.1.339 Claude Code is compiled ahead of time and contains no '
+      + 'JavaScript to patch, so clodex patch says so and changes nothing.');
+    expect(patch).toContain('Below Claude Code 2.1.324, run clodex patch again after every claude update.');
+    expect(flat(rootHelpText())).toContain('patch Deprecated: patch Claude Code below 2.1.324 so clodex '
+      + 'models are first-class (2.1.324 and later use clodex\'s Claude Code mod)');
+    expect(rootHelpText()).not.toMatch(/Examples:[\s\S]*clodex patch/);
+    const claude = flat(claudeHelpText());
+    expect(claude).toContain('On Claude Code 2.1.324 and later, clodex loads its Claude Code mod so agents '
+      + 'can use those names too. On older versions, run clodex patch');
+    expect(claude).not.toContain('Run clodex patch to make those names first-class');
+    expect(flat(modelsHelpText())).toContain('On Claude Code 2.1.324 and later, clodex\'s Claude Code mod '
+      + 'lets agents use them with no change to the binary. Below 2.1.324, the deprecated clodex patch');
+    const vscode = flat(installVscodeLauncherHelpText());
+    expect(vscode).toContain('clodex-claude loads clodex\'s Claude Code mod into the extension\'s Claude '
+      + 'Code 2.1.324 or later');
+    expect(vscode).toContain('instead, without the mod');
+    expect(vscode).toContain('below 2.1.324, re-run clodex patch after updates');
+  });
+
   it('marks direct provider/model launches as endpoint mode', () => {
     const help = claudeHelpText();
     expect(help).toContain('--provider   Endpoint mode only');
@@ -430,7 +460,7 @@ describe('main dispatch', () => {
     const close = vi.fn();
     vi.mocked(fetchProviderCatalog).mockResolvedValue(catalog);
     vi.mocked(resolveLocalProviderApiKey).mockResolvedValue('opencode-api-key');
-    vi.mocked(startProxy).mockResolvedValue({ port: 43123, token: 'proxy-token', close });
+    vi.mocked(startProxyCatalog).mockResolvedValueOnce({ port: 43123, token: 'proxy-token', close });
     vi.mocked(launchClaude).mockResolvedValue(0);
 
     const code = await runClaudeCommand(parseArgs([
@@ -441,17 +471,22 @@ describe('main dispatch', () => {
     ]));
 
     expect(code).toBe(0);
-    expect(startProxy).toHaveBeenCalledWith(
-      'https://api.opencode.ai',
-      'opencode-go/qwen3.8-max',
-      false,
-      undefined,
-      expect.objectContaining({
+    // One route to the provider, plus the saved aliases (none here) like every one-model launch.
+    expect(startProxyCatalog).toHaveBeenCalledWith(
+      [expect.objectContaining({
+        aliasId: 'opencode-go/qwen3.8-max',
+        upstreamUrl: 'https://api.opencode.ai',
+        apiKey: 'opencode-api-key',
         authType: 'api',
         modelFormat: 'anthropic',
         compatibility,
-      }),
-      'opencode-api-key',
+      })],
+      'opencode-go/qwen3.8-max',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      [],
     );
     expect(launchClaude).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -460,6 +495,8 @@ describe('main dispatch', () => {
       }),
       'opencode-go/qwen3.8-max',
       [],
+      // No mod ships beside the sources, so this launch carries none.
+      { modFolder: undefined },
     );
     expect(close).toHaveBeenCalledOnce();
   });
@@ -484,7 +521,7 @@ describe('main dispatch', () => {
     };
     vi.mocked(fetchProviderCatalog).mockResolvedValue(Object.assign([provider], { blockedProviders: new Map() }));
     vi.mocked(resolveLocalProviderApiKey).mockResolvedValue('copilot-token');
-    vi.mocked(startProxy).mockResolvedValue({ port: 43124, token: 'proxy-token', close: vi.fn() });
+    vi.mocked(startProxyCatalog).mockResolvedValueOnce({ port: 43124, token: 'proxy-token', close: vi.fn() });
     vi.mocked(launchClaude).mockResolvedValue(0);
 
     const code = await runClaudeCommand(parseArgs([
@@ -495,18 +532,26 @@ describe('main dispatch', () => {
     ]));
 
     expect(code).toBe(0);
-    expect(startProxy).toHaveBeenCalledWith(
-      'https://copilot-api.acme.ghe.com',
+    expect(startProxyCatalog).toHaveBeenCalledWith(
+      [expect.objectContaining({
+        aliasId: 'claude-haiku-5.5',
+        upstreamUrl: 'https://copilot-api.acme.ghe.com',
+        apiKey: 'copilot-token',
+        providerId: 'github-copilot',
+        modelFormat: 'anthropic',
+      })],
       'claude-haiku-5.5',
       false,
       undefined,
-      expect.objectContaining({ providerId: 'github-copilot', modelFormat: 'anthropic' }),
-      'copilot-token',
+      undefined,
+      undefined,
+      [],
     );
     expect(launchClaude).toHaveBeenCalledWith(
       expect.objectContaining({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:43124' }),
       'claude-haiku-5.5',
       [],
+      { modFolder: undefined },
     );
   });
 
@@ -541,7 +586,7 @@ describe('main dispatch', () => {
     ]));
 
     expect(code).toBe(0);
-    expect(startProxy).not.toHaveBeenCalled();
+    expect(startProxyCatalog).not.toHaveBeenCalled();
     expect(launchClaude).toHaveBeenCalledWith(
       expect.objectContaining({
         ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
@@ -550,6 +595,8 @@ describe('main dispatch', () => {
       }),
       'anthropic-direct-model',
       [],
+      // No mod ships beside the sources, so this launch carries none.
+      { modFolder: undefined },
     );
   });
 

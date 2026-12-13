@@ -4,6 +4,11 @@
 
 # Patcher
 
+**Deprecated, still shipped.** From Claude Code 2.1.324 clodex's Claude Code mod replaces the
+patch, and from 2.1.339 (AOT-compiled) there is nothing to patch; `clodex patch` says so on those
+versions (`src/patch-deprecation.ts`). The mod is documented in `.claude/docs/launch-and-wrapper.md`
+("clodex's Claude Code mod"). Keep the patcher working below 2.1.324 until it is removed.
+
 `src/patcher.ts` + `src/patch-transforms.ts` + `src/built-in-patch-proofs.ts` +
 `src/local-patches.ts` + `src/patch-backup.ts` + `src/bun-module-table.ts` + `src/bun-bundle.ts` +
 `src/npm-shim.ts` + `src/claude-native-placeholder.ts` + `src/claude-runtime-reader.ts` +
@@ -313,8 +318,9 @@ ones. Refusing beats guessing for that reason, not the other one.
   That asymmetry is why the failure was ELF-only, and why the probe must be run per format.
 
 `tests/bun-compiled-pointer.test.ts` covers the rules on hand-built ELF64 files. Only
-`scripts/probe-patch-mechanism.mjs` and the canary's container leg cover a real 300 MB build, and
-only the container leg starts the result.
+`scripts/probe-patch-mechanism.mjs`, run by hand against each format, covers a real 300 MB build,
+and nothing starts the result. (The release canary's container leg used to; the canary now tests
+only clodex's Claude Code mod, not `clodex patch`.)
 
 ## Module names and the read-only table parser (`bun-module-table.ts`)
 
@@ -364,16 +370,16 @@ relocates the Bun section and strands its old copy; that is independent of the r
   which calls the real `applyClodexPatches` with a synthetic config that activates all of them), and
   checks that the exact Claude Code compaction markers used by the runtime text-only guard still
   occur in that platform's extracted JavaScript. Both consumers import the same marker module. The
-  hourly canary runs this probe against every downloaded platform build before any stronger host or
-  container execution check. The probe fails on a missing marker or any `FAIL`, `SKIP`, missing or
-  duplicated patch site, and publishes **what the transforms produced** rather than the pristine
-  bytes — so the byte-for-byte readback also proves clodex's own emitted patch survives the
-  PE/ELF/Mach-O round trip. Read that precisely: since the write stopped rebuilding the blob, the
-  patched bytes never enter tweakcc's repack, so what the readback proves is that the container
-  RESIZE works on this format and that clodex's own publish round-trips. The
-  `blob-sized-as-planned` check pins the sizing arithmetic against the real repack. Anchors were
-  assumed platform-independent until Claude Code 2.1.238, where `PATCH 5: model picker options`
-  matched five builds and missed `linux-arm64`, `linux-arm64-musl` and `win32-arm64`.
+  hourly release canary used to run this probe against every platform build; it now tests only
+  clodex's Claude Code mod, so run the probe by hand, once per format. The probe fails on a missing
+  marker or any `FAIL`, `SKIP`, missing or duplicated patch site, and publishes **what the
+  transforms produced** rather than the pristine bytes — so the byte-for-byte readback also proves
+  clodex's own emitted patch survives the PE/ELF/Mach-O round trip. Read that precisely: since the
+  write stopped rebuilding the blob, the patched bytes never enter tweakcc's repack, so what the
+  readback proves is that the container RESIZE works on this format and that clodex's own publish
+  round-trips. The `blob-sized-as-planned` check pins the sizing arithmetic against the real repack.
+  Anchors were assumed platform-independent until Claude Code 2.1.238, where `PATCH 5: model picker
+  options` matched five builds and missed `linux-arm64`, `linux-arm64-musl` and `win32-arm64`.
 
   Two things it still cannot tell you: **that the patched binary runs**, and **that an anchor bound
   to the function it was aimed at** rather than a lookalike that also emits valid JavaScript. Only a
@@ -393,7 +399,7 @@ relocates the Bun section and strands its old copy; that is independent of the r
 
   `tests/probe-patch-sites.test.ts` pins the probe's synthetic config and its expected-site list
   against the real transform set — so a new or renamed `PATCH` site reddens `pnpm test` rather than
-  failing the hourly canary on every downloaded platform build. Revisit it whenever you bump
+  failing the probe on every platform build. Revisit it whenever you bump
   `PATCH_TRANSFORMS_VERSION`.
 
 ## Patcher invariants
@@ -466,8 +472,8 @@ relocates the Bun section and strands its old copy; that is independent of the r
   appender would inherit that evidence; it rejects the realistic impostor, which brings its own.
   Verify with the real-bundle harness over **every downloaded platform's** bundle
   (`scripts/extract-cc-bundles.mjs` reads a foreign binary fine), not just this Mac's. This is why the
-  canary now applies the patch sites to every bundle it downloads: before that check existed,
-  win32-arm64 recorded a `pass` for the release this broke.
+  probe applies the patch sites to each build's own bundle: before that check existed, the canary
+  recorded win32-arm64 as a `pass` for the release this broke.
 - **An anchor that spells out a statement upstream can delete is a required patch waiting to fail.**
   Claude Code 2.1.239 moved BOTH ends of PATCH 10's child-env builder in a single release — the
   opening `let` gained an optional call and a *destructuring* declarator (`{settingsColorEnv:n}=e`,
@@ -671,8 +677,8 @@ relocates the Bun section and strands its old copy; that is independent of the r
   than defended. The reason is the incident itself: **this outage was caused by an over-specific
   anchor**, and every discriminator added is one more thing a benign upstream rename can break for
   real users. Weigh added specificity against that, prefer anchors that fail loud over anchors that
-  fail silent, and let the canary — which now runs the real patch sites on Linux and the host —
-  catch the loud ones.
+  fail silent, and let the probe — which runs the real patch sites against every format — catch
+  the loud ones.
 - **The alias IS the model identity in the binary.** For any favorite with aliases, each saved short
   name (`sol`) — never the canonical `clodex:<provider>:<model>` id — is what lands in the Agent-tool
   zod enum (PATCH 1), the known-alias validator list (PATCH 3), the `/model` picker value (PATCH 5 in
@@ -710,8 +716,8 @@ relocates the Bun section and strands its old copy; that is independent of the r
   those 1,790 modules are pure ASCII). PATCH 4 still splices display text raw, so a non-ASCII model
   or provider name should reach the Agent tool description garbled too; that is inferred, not
   observed.
-- `buildDesiredPatchConfig()` is disk-only (preferences + registry models cache — no network, no
-  credentials).
+- `buildDesiredPatchConfig()` (`src/claude-identities.ts`, shared with `clodex models --json`) is
+  disk-only (preferences + registry models cache — no network, no credentials).
 - `computePatchConfigHash` = sha256 of `[PATCH_TRANSFORMS_VERSION, key-sorted [key, alias??null,
   context??null, display??null, effort-levels??null, default-effort??null, name??null,
   provider??null] array]`, with an entry's `moreAliases` array appended to its tuple as a ninth
@@ -746,10 +752,11 @@ relocates the Bun section and strands its old copy; that is independent of the r
   materially** — a site added or removed, or a site's regex, replacement, or ordering changed. That
   hash is the manifest's only record of the transform set; without the version folded in, a user
   whose favorites are unchanged stays `current` forever and silently never receives the new
-  transforms. A test pins a sha256 of `patch-transforms.ts` plus `network-env.ts` so the decision is
-  forced rather than forgotten; for a comment-only edit, re-pin the digest and leave the version
-  alone. **That pin is a tripwire, not a behavioural test** — never let it be the only red test in a
-  mutation check (see `.claude/skills/pr-verification/SKILL.md`).
+  transforms. A test pins a sha256 of `patch-transforms.ts`, `network-env.ts` and
+  `native-effort.ts` so the decision is forced rather than forgotten; for a comment-only edit,
+  re-pin the digest and leave the version alone. **That pin is a tripwire, not a behavioural
+  test** — never let it be the only red test in a mutation check (see
+  `.claude/skills/pr-verification/SKILL.md`).
 - **Never patch on top of a patch, and never publish a partial patch.** `applyPatch` never writes
   the live binary in place. It builds into a *candidate* inside a sibling temp dir
   (`.clodex-patch-*`, removed in a `finally`) and `renameSync`s it over the binary only after every
@@ -1052,13 +1059,15 @@ relocates the Bun section and strands its old copy; that is independent of the r
   matches the path: the placeholder proves clodex was not the last writer, so the manifest fallback
   is no longer authoritative. Generic unprobeable binaries retain manifest-based recovery.
   Launch-time checking reports the incomplete install without blocking launch.
-- **An npm launcher is followed to the program it starts, on the patch path only** (`npm-shim.ts`).
+- **An npm launcher is followed to the program it starts** (`npm-shim.ts`) — by the patcher always,
+  and at launch only on Windows, only for a `.cmd` whose text is exactly cmd-shim's forwarder for a
+  native bin, one hop, without canonicalizing (`src/claude-spawn.ts`; see `launch-and-wrapper.md`).
   **This is a Windows install shape**: npm's `bin-links` writes a symlink for a package bin on
   POSIX and only calls `cmd-shim` on Windows, where it writes three launchers per bin —
   extensionless `sh`, `.cmd`, `.ps1` — each naming its program relative to its OWN directory. The
   parsing is platform-independent (which is what makes it testable off Windows), but the install
-  shape is not. `findBinaryOnPath` prefers `claude.cmd` on Windows **on purpose**, because
-  launching claude there needs a shell script, and `realpathSync` cannot see through a launcher
+  shape is not. `findBinaryOnPath` prefers `claude.cmd` on Windows **on purpose**: it is the
+  launcher a shell can run when the launch cannot follow it, and `realpathSync` cannot see through a launcher
   (there is no symlink), so the file is parsed with a port of npm's `read-cmd-shim` grammar. Both
   bin shapes Claude Code has shipped must keep working: a native `bin/claude.exe`, which the
   launcher runs directly, and a legacy `cli.js`, which it hands to a nearby node — the program
@@ -1066,7 +1075,9 @@ relocates the Bun section and strands its old copy; that is independent of the r
   launcher's base directory to `$basedir_win` for the legacy shape; both spellings are read.
   A `cli.js` target is versioned by running it with clodex's own `process.execPath`, because it is
   not an executable on Windows and need not carry the executable bit anywhere. **Do not move this
-  into `findClaudeBinary()`** — launch needs the launcher; only the patcher needs the program.
+  into `findClaudeBinary()`** — discovery returns the launcher, and each caller decides whether to
+  follow it: the patcher always, the Windows launch only when skipping the launcher changes nothing
+  but the absence of `cmd.exe`.
   **Two rules read-cmd-shim does not have**, because clodex uses the answer to pick a file to
   OVERWRITE rather than to report on a link: whole-line comments (`REM`, `::`, `#`) are skipped (the
   grammar runs per line, so it also cannot stitch a target across two of them), and a launcher whose

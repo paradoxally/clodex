@@ -26,6 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -40,16 +42,43 @@ jobs:
   # Linux job can compile or run it. This job builds it with the runner's own .NET Framework
   # csc.exe and drives the resulting clodex-claude.exe the way the extension does (see
   # tests/vscode-launcher.windows.test.ts), then proves the patched-install substitution through
-  # it on NTFS (tests/wrapper-substitution.windows.test.ts). Only those files run here — the full
-  # suite is the Linux job's business.
+  # it on NTFS (tests/wrapper-substitution.windows.test.ts), and that `clodex claude` and the
+  # wrapper start claude.exe without cmd.exe (tests/claude-launch.windows.test.ts). Only those
+  # files run here — the full suite is the Linux job's business.
   windows-launcher:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm vitest run tests/vscode-launcher.windows.test.ts tests/wrapper-substitution.windows.test.ts
+      - run: pnpm vitest run tests/vscode-launcher.windows.test.ts tests/wrapper-substitution.windows.test.ts tests/claude-launch.windows.test.ts
+
+  # The package as npm will publish it: build this PR's head, `npm pack`, install the tarball into a
+  # scratch prefix, and check that it ships clodex's Claude Code mod with one build id everywhere
+  # (plugin.json, the mod's own constant, what both launchers set) and that both bins start. No
+  # Claude Code runs here; the mod, skew and Windows legs are run by hand (RELEASING.md) and by
+  # packed-gate-windows.yml.
+  packed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: corepack enable
+      - run: scripts/packed-gate.sh --from-commit HEAD --out packed-gate-records
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packed-gate-records
+          path: packed-gate-records
+          if-no-files-found: ignore

@@ -27,14 +27,15 @@ import { loadRegistry } from './registry/io.js';
 import { projectProviderCachedModels } from './registry/materialize.js';
 import { needsFirstRunSetup, runFirstRunWizard } from './first-run.js';
 import { MAX_MODEL_CATALOG } from './constants.js';
-import { startProxy, startProxyCatalog } from './proxy.js';
+import { singleModelProxyRoute, startProxyCatalog } from './proxy.js';
+import { CONTEXT_GUARD_HELP_BODY, CONTEXT_GUARD_HELP_TITLE } from './context-guard.js';
 import type { ProxyHandle, ProxyModelAlias, ProxyRoute } from './proxy.js';
 import {
   buildCatalogRoutes,
   makeRouteResolver,
   oauthRouteRefreshToken,
   resolveCatalogModelAliases,
-  singleModelDaybreakAliases,
+  singleModelAliases,
   singleModelSdkRoute,
 } from './catalog.js';
 import { endpointServerAnswersModelId, runServerCommand } from './server/index.js';
@@ -92,6 +93,16 @@ import {
 import { runPatchCommand, runLaunchPatchCheck, refreshClaudeRuntimeFile } from './patcher.js';
 import { onClodexStateSaved } from './state-saved.js';
 import { getClaudeRuntimePath } from './claude-runtime.js';
+import { bridgeFilePath } from './claude-mod-bridge.js';
+import {
+  claudeModLaunchBase,
+  claudeModLaunchEnv,
+  launchWindowOf,
+  planClaudeModLaunch,
+  prepareClaudeModLaunch,
+  proxyLaunchSeed,
+} from './claude-mod-launch.js';
+import type { MaterialisedClaudeMod } from './claude-mod-package.js';
 import { installOutboundDispatcher } from './outbound-proxy.js';
 import { exitAfterDrain } from './process-exit.js';
 import { runInstallVscodeLauncherCommand } from './vscode-launcher.js';
@@ -431,7 +442,8 @@ ${pc.bold('Root options:')}
 ${pc.bold('Commands:')}
   claude      Launch Claude Code bridged to configured model providers
   server      Run a foreground gateway (endpoint or proxy mode)
-  patch       Patch the Claude Code binary so clodex models are first-class
+  patch       Deprecated: patch Claude Code below 2.1.324 so clodex models are
+              first-class (2.1.324 and later use clodex's Claude Code mod)
   models      Manage favorite models and aliases (max ${MAX_MODEL_CATALOG})
   favorites   Alias for models
   providers   Add or sign in to model providers
@@ -453,7 +465,6 @@ ${pc.bold('Examples:')}
   clodex claude
   clodex claude --proxy
   clodex models
-  clodex patch
   clodex server
   clodex claude -c
   clodex claude -- --print "hello"`;
@@ -486,7 +497,8 @@ ${pc.bold('Options:')}
                saved. It reaches Claude Code through the exported catalog, so a
                binary patched by clodex patch keeps its baked window until you
                save the stop with clodex models --context <model=stop> --save
-               and re-run clodex patch
+               and, below Claude Code 2.1.324, re-run clodex patch (from 2.1.324,
+               run clodex patch --restore so the mod loads instead)
   --help       Show this command help
   --version    Show version
 
@@ -511,7 +523,12 @@ ${pc.bold('Proxy mode:')}
   Claude Code with its normal Anthropic login. Favorite clodex models are
   available by typing /model clodex:<provider-id>:<model-id>.
   Save short names with clodex models --alias, and run --list to print them.
-  Run clodex patch to make those names first-class inside Claude Code.
+  On Claude Code 2.1.324 and later, clodex loads its Claude Code mod so agents
+  can use those names too. On older versions, run clodex patch to make them
+  first-class inside Claude Code.
+
+${pc.bold(CONTEXT_GUARD_HELP_TITLE)}
+${CONTEXT_GUARD_HELP_BODY}
 
 ${pc.bold('Note:')}
   Claude Code may save the launched model to ~/.claude/settings.json.
@@ -595,6 +612,9 @@ ${pc.bold('Proxy mode env:')}
   Start clodex server --proxy, then export the HTTPS_PROXY, HTTP_PROXY,
   and NODE_EXTRA_CA_CERTS values it prints. Do not set ANTHROPIC_BASE_URL.
 
+${pc.bold(CONTEXT_GUARD_HELP_TITLE)}
+${CONTEXT_GUARD_HELP_BODY}
+
 ${pc.bold('Gateway endpoints (endpoint mode):')}
   Anthropic-compatible:  ANTHROPIC_BASE_URL=http://127.0.0.1:17645/anthropic
   OpenAI-compatible:     OPENAI_BASE_URL=http://127.0.0.1:17645/openai/v1
@@ -652,8 +672,10 @@ ${pc.bold('Behavior:')}
 ${pc.bold('How it works:')}
   claude and server use the global favorites list.
   Favorites appear in the /model switch menu (endpoint mode) and are routable
-  by name in proxy mode. clodex patch bakes favorites + aliases into the
-  Claude Code binary so they pass model validation and report real context.
+  by name in proxy mode. On Claude Code 2.1.324 and later, clodex's Claude
+  Code mod lets agents use them with no change to the binary. Below 2.1.324,
+  the deprecated clodex patch bakes favorites + aliases into the Claude Code
+  binary so they pass model validation and report real context.
 
 ${pc.bold('Context stops and cost:')}
   Some providers price large prompts in bands: GPT-5.6 and GPT-6 bill the full request at
@@ -678,6 +700,15 @@ export function patchHelpText(): string {
 Patch the installed Claude Code binary so clodex favorites and aliases are
 first-class: accepted by the Agent tool, listed in /model, resolved to their
 real ids, and reporting the correct context window.
+
+${pc.bold('Deprecated:')} clodex patch will be removed in a future release.
+  From Claude Code 2.1.324, clodex claude and clodex-claude load clodex's
+  Claude Code mod instead, which changes nothing in the binary, and leave it
+  out of a binary that carries a clodex patch: run clodex patch --restore to
+  return to stock. The mod can be switched off with "claudeMod": "off" in
+  ~/.clodex/config.json or CLODEX_CLAUDE_MOD=off. From 2.1.339 Claude Code is
+  compiled ahead of time and contains no JavaScript to patch, so clodex patch
+  says so and changes nothing.
 
 ${pc.bold('Usage:')}
   clodex patch
@@ -709,12 +740,15 @@ ${pc.bold('Behavior:')}
   Local patches execute after the built-ins as an all-or-none set. Enabling
   them executes trusted JavaScript from local-patches.mjs with your full user
   permissions. Local failures are reported but never block the built-ins.
-  Run clodex patch again after every claude update.
+  Below Claude Code 2.1.324, run clodex patch again after every claude update.
 
   An editor launching Claude Code through clodex-claude runs this patched
   install only when its Claude Code extension is the same build. When an
-  installed extension is a different version, clodex patch warns and prints the
-  commands that align them. Editors checked:
+  installed extension below 2.1.324 is a different version, clodex patch warns
+  and prints the commands that align them. From 2.1.324 clodex-claude loads
+  the mod into the extension's own Claude Code instead, so clodex patch says
+  nothing, or, with the mod switched off, how to switch it back on.
+  Editors checked:
     ${CHECKED_EDITORS_DESCRIPTION}`;
 }
 
@@ -743,9 +777,12 @@ ${pc.bold('Behavior:')}
   a running clodex server --proxy. Node and Claude Code are tied to the launcher
   with a Windows job object so that cancelling a chat leaves no stray processes;
   if Windows refuses the job object the launcher says so on stderr and runs anyway.
-  As on macOS and Linux, clodex-claude then runs your clodex-patched install in
-  place of the bundled claude.exe when the two builds match, so clodex models
-  appear in the extension's model picker; re-run clodex patch after updates.
+  As on macOS and Linux, clodex-claude loads clodex's Claude Code mod into the
+  extension's Claude Code 2.1.324 or later, so agents can use clodex models.
+  When you have a clodex-patched install of the same build, it runs that in
+  place of the bundled claude.exe instead, without the mod, so clodex models
+  appear in the extension's model picker; below 2.1.324, re-run clodex patch
+  after updates.
   Like clodex patch, it warns when an installed Claude Code extension is a
   different version from the Claude Code clodex last patched.
 
@@ -781,6 +818,38 @@ export function reportInactiveCatalogAliases(modelAliases: ProxyModelAlias[]): v
   );
 }
 
+/**
+ * The private gateway of a one-model `clodex claude --endpoint` launch, translated or
+ * Anthropic-format. Both go through here so neither can start without the saved aliases: an alias
+ * for the launched model is served on it, and one for another model is refused as configured but
+ * not served, never answered by the launch model.
+ */
+function startSingleModelGateway(
+  route: ProxyRoute,
+  savedAliases: unknown,
+  providerId: string,
+  modelId: string,
+  trace: boolean,
+): Promise<ProxyHandle> {
+  return startProxyCatalog(
+    [route],
+    route.aliasId,
+    trace,
+    undefined,
+    undefined,
+    undefined,
+    singleModelAliases(savedAliases, route, { providerId, modelId }),
+  );
+}
+
+/** Where a launch reports a problem: its terminal log, or stderr when stdout belongs to an agent protocol. */
+function reportLaunchProblem(agentStdout: boolean): (message: string) => void {
+  return message => {
+    if (agentStdout) emitParentNotice(message);
+    else p.log.warn(message);
+  };
+}
+
 async function launchClaudeViaCatalog(
   catalogRoutes: ProxyRoute[],
   startingRoute: ProxyRoute,
@@ -788,6 +857,7 @@ async function launchClaudeViaCatalog(
   contextWindow: number | undefined,
   trace: boolean,
   claudeArgs: string[],
+  mod: MaterialisedClaudeMod | null,
 ): Promise<number> {
   reportInactiveCatalogAliases(modelAliases);
   let proxyHandle: ProxyHandle;
@@ -817,6 +887,7 @@ async function launchClaudeViaCatalog(
     proxyHandle.port,
     contextWindow,
     true,
+    claudeModLaunchBase(),
   );
 
   const debugLogPath = prepareClaudeTraceLog();
@@ -824,9 +895,14 @@ async function launchClaudeViaCatalog(
   if (trace) p.log.info(`Debug log: ${debugLogPath}`);
 
   const exitCode = await launchClaude(
-    childEnv,
+    claudeModLaunchEnv(childEnv, mod, {
+      path: bridgeFilePath('endpoint', proxyHandle.port),
+      seed: launchWindowOf(childEnv),
+      launchSetWindow: true,
+    }),
     claudeCodeClientModelId(startingRoute.aliasId, contextWindow),
     [...traceArgs, ...claudeArgs],
+    { modFolder: mod?.folder },
   );
   proxyHandle.close();
   if (trace) printTraceLog(debugLogPath);
@@ -1262,6 +1338,7 @@ async function runClaudeHttpProxyCommand(
   parsed: ParsedArgs,
   claudeArgs: string[],
   agentStdout: boolean,
+  mod: MaterialisedClaudeMod | null,
 ): Promise<number> {
   if (parsed.launchProvider || parsed.launchModel) {
     p.log.error('--provider/--model select endpoint-mode routes and cannot be combined with --proxy.');
@@ -1351,7 +1428,7 @@ async function runClaudeHttpProxyCommand(
     }
   }
 
-  const childEnv = buildHttpProxyChildEnv(handle.port, handle.caCertPath);
+  const childEnv = buildHttpProxyChildEnv(handle.port, handle.caCertPath, claudeModLaunchBase());
   const debugLogPath = parsed.trace
     ? prepareClaudeTraceLog(getSessionLogPath('claude-debug'))
     : undefined;
@@ -1362,7 +1439,13 @@ async function runClaudeHttpProxyCommand(
   }
 
   try {
-    const exitCode = await launchClaude(childEnv, undefined, [...traceArgs, ...claudeArgs]);
+    const bridgePath = bridgeFilePath('proxy', handle.port);
+    const exitCode = await launchClaude(
+      claudeModLaunchEnv(childEnv, mod, { path: bridgePath, seed: proxyLaunchSeed(bridgePath, childEnv, claudeArgs) }, true),
+      undefined,
+      [...traceArgs, ...claudeArgs],
+      { modFolder: mod?.folder },
+    );
     if (debugLogPath) printTraceLog(debugLogPath);
     return exitCode;
   } finally {
@@ -1410,11 +1493,24 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
     persist: Boolean(parsed.saveBridgeMode) && !dryRun,
   });
 
-  // Launch-time patch check: prompt on TTY, notice otherwise. Never blocks the launch.
-  await runLaunchPatchCheck({ agentStdout, dryRun });
+  // clodex's Claude Code mod, from this package, on Claude Code 2.1.324 and later. It replaces the
+  // patch, so the launch-time patch check never offers the patch from the mod's floor: it is put in
+  // place first, and a mod that could not be written has its own warning. A dry run writes nothing,
+  // so its preview follows the plan.
+  const { plan: modPlan, versionFile } = await planClaudeModLaunch(claudePath, { dryRun, args: claudeArgs });
+  const mod = dryRun ? null : prepareClaudeModLaunch(modPlan, reportLaunchProblem(agentStdout));
+  await runLaunchPatchCheck({
+    agentStdout,
+    dryRun,
+    mod: modPlan,
+    modLoaded: dryRun ? modPlan.kind === 'inject' : mod !== null,
+    args: claudeArgs,
+    claudePath,
+    versionFile,
+  });
 
   if (bridgeMode === 'proxy') {
-    return runClaudeHttpProxyCommand(parsed, claudeArgs, agentStdout);
+    return runClaudeHttpProxyCommand(parsed, claudeArgs, agentStdout, mod);
   }
 
   const prefs = dryRun ? {} as ReturnType<typeof loadPreferences> : loadPreferences();
@@ -1629,6 +1725,7 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
       selectedModel.contextWindow,
       trace,
       claudeArgs,
+      mod,
     );
   }
 
@@ -1684,10 +1781,9 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
     // The passthrough proxy owns upstream authentication for OAuth and strips it
     // entirely for explicitly anonymous Anthropic endpoints.
     try {
-      proxyHandle = await startProxy(
+      const route = singleModelProxyRoute(
         selectedModel.baseUrl ?? 'https://api.anthropic.com',
         selectedModel.id,
-        trace,
         selectedModel.contextWindow,
         {
           providerId: activeProvider.id,
@@ -1702,6 +1798,7 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
         },
         launchApiKey ?? '',
       );
+      proxyHandle = await startSingleModelGateway(route, prefs.modelAliases, activeProvider.id, selectedModel.id, trace);
       if (!isAgentStdoutMode()) p.log.info(`Anthropic proxy started on port ${proxyHandle.port}`);
     } catch (err) {
       p.log.error(`Failed to start Anthropic proxy: ${err instanceof Error ? err.message : String(err)}`);
@@ -1713,6 +1810,8 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
       proxyHandle.token,
       proxyHandle.port,
       selectedModel.contextWindow,
+      undefined,
+      claudeModLaunchBase(),
     );
   } else if (selectedModel.modelFormat === 'anthropic') {
     childEnv = buildChildEnv(
@@ -1721,23 +1820,13 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
       launchApiKey ?? '',
       undefined,
       selectedModel.contextWindow,
+      undefined,
+      claudeModLaunchBase(),
     );
   } else {
     try {
       const route = singleModelSdkRoute(activeProvider, selectedModel, launchApiKey ?? '');
-      proxyHandle = await startProxyCatalog(
-        [route],
-        route.aliasId,
-        trace,
-        undefined,
-        undefined,
-        undefined,
-        singleModelDaybreakAliases(
-          prefs.modelAliases,
-          route,
-          { providerId: activeProvider.id, modelId: selectedModel.id },
-        ),
-      );
+      proxyHandle = await startSingleModelGateway(route, prefs.modelAliases, activeProvider.id, selectedModel.id, trace);
       if (!isAgentStdoutMode()) {
         p.log.info(
           `SDK adapter proxy started on port ${proxyHandle.port}` +
@@ -1754,6 +1843,8 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
       proxyHandle.token,
       proxyHandle.port,
       selectedModel.contextWindow,
+      undefined,
+      claudeModLaunchBase(),
     );
   }
 
@@ -1765,10 +1856,17 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
   const traceArgs = trace ? ['--debug-file', debugLogPath] : [];
   if (trace) p.log.info(`Debug log: ${debugLogPath}`);
 
+  // A gateway in this process serves the launch, except on the direct Anthropic-format branch, where
+  // the mod is loaded with no bridge and only refuses what clodex would have routed.
   const exitCode = await launchClaude(
-    childEnv,
+    claudeModLaunchEnv(childEnv, mod, {
+      ...(proxyHandle ? { path: bridgeFilePath('endpoint', proxyHandle.port) } : {}),
+      seed: launchWindowOf(childEnv),
+      launchSetWindow: true,
+    }),
     claudeCodeClientModelId(selectedModel.id, selectedModel.contextWindow),
     [...traceArgs, ...claudeArgs],
+    { modFolder: mod?.folder },
   );
   proxyHandle?.close();
   if (trace) printTraceLog(debugLogPath);

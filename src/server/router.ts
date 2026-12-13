@@ -5,6 +5,7 @@ import {
   formatGatewayAnthropicModels,
   formatOpenAIModels,
   gatewayDisplayName,
+  gatewayProviderId,
   supportsDirectOpenAIChatCompletions,
   type GatewayModelOptions,
   type ModelCatalog,
@@ -33,6 +34,9 @@ import { oauthRefreshFailureMessage } from '../oauth/refresh-http.js';
 import { chatGptPlanTerminalCode, withChatGptPlanErrorHint } from '../chatgpt-plan-errors.js';
 import { reportPricingBoundaryCrossing } from '../pricing-boundary.js';
 import { routeUnavailableMessage } from '../route-unavailable.js';
+import { routeIdentityKey, routeUnavailableRefusal, tagBackstopRefusal, unservedModelMessage } from '../model-refusals.js';
+import { unservedModelText } from '../../claude-mod/hooks/tag.js';
+import type { AnthropicMessagesEndpoint } from '../anthropic-endpoints.js';
 import {
   injectClaudeCodeBillingSystemLine,
   injectClaudeIdentity,
@@ -71,6 +75,9 @@ import {
   oauthServiceTier,
   type AnthropicRequest,
 } from '../sdk-adapter.js';
+import { claudeCodeCompactionKind, claudeCodeRequestClass } from '../claude-code-compact-prompt.js';
+import { loadContextGuardMode, refuseOverWindow } from '../context-guard-request.js';
+import type { ContextGuardMode } from '../context-guard.js';
 import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-websocket.js';
 import { isOpenCodeGoModel, openCodeGoSessionHeaders } from '../data/opencode-go-models.js';
 import { getOpenCodeGoLimitHeaders, refreshOpenCodeGoUsage } from '../opencode-go-usage.js';
@@ -234,9 +241,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
     if (!isOpenCodeGoModel(model)) continue;
     void refreshOpenCodeGoUsage(model.apiKey ?? options.apiKey, message => plog(message));
   }
+  const contextGuardMode = loadContextGuardMode(message => plog(message));
 
   const server = createServer((req, res) => {
-    void routeRequest(req, res, options, languageModelCache, plog);
+    void routeRequest(req, res, options, languageModelCache, plog, contextGuardMode);
   });
 
   const address = await listenTcpServer(server, options.port, options.host);
@@ -253,7 +261,14 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
   };
 }
 
-async function routeRequest(req: IncomingMessage, res: ServerResponse, options: ServerOptions, modelCache: LanguageModelCache, plog: PLog): Promise<void> {
+async function routeRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: ServerOptions,
+  modelCache: LanguageModelCache,
+  plog: PLog,
+  contextGuardMode: ContextGuardMode,
+): Promise<void> {
   try {
     const pathname = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`).pathname;
     plog(`${req.method} ${pathname}`);
@@ -294,7 +309,7 @@ async function routeRequest(req: IncomingMessage, res: ServerResponse, options: 
     }
 
     if (req.method === 'POST' && pathname === '/anthropic/v1/messages') {
-      await handleAnthropicMessages(req, res, options, modelCache, plog);
+      await handleAnthropicMessages(req, res, options, modelCache, plog, contextGuardMode);
       return;
     }
 
@@ -314,12 +329,21 @@ async function routeRequest(req: IncomingMessage, res: ServerResponse, options: 
   }
 }
 
+/**
+ * Whether every client is on this machine, so this machine's managed settings can explain a
+ * refusal (`managedPolicyCause`). A network server's clients may be elsewhere.
+ */
+export function servesOnlyThisMachine(host: string): boolean {
+  return host === '127.0.0.1' || host === '::1' || host === 'localhost';
+}
+
 async function handleAnthropicMessages(
   req: IncomingMessage,
   res: ServerResponse,
   options: ServerOptions,
   modelCache: LanguageModelCache,
   plog: PLog,
+  contextGuardMode: ContextGuardMode,
 ): Promise<void> {
   const clientAbort = watchClientDisconnect(res);
   const body = await readJson(req);
@@ -328,7 +352,20 @@ async function handleAnthropicMessages(
     return;
   }
 
-  const model = lookupModel(res, options.catalog, body.model);
+  // An agent whose prompt still opens with a model tag was routed by nothing; refuse it before
+  // the passthrough/translated split.
+  const backstop = tagBackstopRefusal(body, 'messages', req.headers, id => {
+    // The catalog's own lookup: a Daybreak alias resolves to a copy carrying its program.
+    const model = options.catalog.get(id);
+    return model && routeIdentityKey(`${gatewayProviderId(model)}:${model.id}`, model.accessPrograms);
+  }, servesOnlyThisMachine(options.host) ? undefined : () => null);
+  if (backstop) {
+    plog(`tagged agent request refused: model=${body.model}`);
+    sendJson(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: backstop } });
+    return;
+  }
+
+  const model = lookupModel(res, options.catalog, body.model, { endpoint: 'messages', headers: req.headers });
   if (!model) {
     plog(`model not found: ${body.model}`);
     return;
@@ -492,6 +529,22 @@ async function handleAnthropicMessages(
       sendJson(res, 400, { error: { message: `No SDK provider for model: ${model.id}` } });
       return;
     }
+    // The context-window guard, on by default. Checked first, so with it off nothing else here
+    // runs; in `enforce` it decides before any credential or provider work.
+    if (
+      contextGuardMode === 'enforce'
+      && refuseOverWindow({
+        req,
+        res,
+        body,
+        window: () => resolveContextWindow(upstreamModelId(model), model.contextWindow),
+        requestId,
+        route: model.id,
+        log: message => plog(message),
+      })
+    ) {
+      return;
+    }
     let apiKey: string;
     try {
       apiKey = await resolveModelApiKey(model, options.apiKey);
@@ -523,6 +576,8 @@ async function handleAnthropicMessages(
       defaultEffort: anthropicEffortFromRequest(body as AnthropicRequest) ? undefined : model.defaultEffort,
       openAiOAuth,
       claudeSessionId,
+      compactionKind: claudeCodeCompactionKind(req.headers),
+      requestClass: claudeCodeRequestClass(req.headers),
       reasoningMetadata: {
         providerId: model.providerId,
         apiBaseUrl: model.apiBaseUrl,
@@ -705,7 +760,7 @@ async function handleAnthropicCountTokens(
     return;
   }
 
-  const model = lookupModel(res, options.catalog, body.model);
+  const model = lookupModel(res, options.catalog, body.model, { endpoint: 'count_tokens', headers: req.headers });
   if (!model) {
     plog(`model not found: ${body.model}`);
     return;
@@ -1014,7 +1069,18 @@ function refuseNonClaudeCodeSiwc(
   return true;
 }
 
-function lookupModel(res: ServerResponse, catalog: ModelCatalog, modelId: unknown): ServerModelInfo | null {
+/** The Anthropic-format request a refusal answers; absent for OpenAI-format clients. */
+interface AnthropicRefusalContext {
+  endpoint: AnthropicMessagesEndpoint;
+  headers: IncomingMessage['headers'];
+}
+
+function lookupModel(
+  res: ServerResponse,
+  catalog: ModelCatalog,
+  modelId: unknown,
+  anthropic?: AnthropicRefusalContext,
+): ServerModelInfo | null {
   if (typeof modelId !== 'string') {
     sendJson(res, 400, { error: { message: 'Request body must include a model string' } });
     return null;
@@ -1023,9 +1089,17 @@ function lookupModel(res: ServerResponse, catalog: ModelCatalog, modelId: unknow
   const model = catalog.get(modelId);
   if (!model) {
     const refusal = catalog.refusal?.(modelId);
-    sendJson(res, 400, {
-      error: { message: refusal ? routeUnavailableMessage(modelId, refusal) : `Unknown model: ${modelId}` },
-    });
+    let message: string;
+    if (refusal) {
+      message = anthropic
+        ? routeUnavailableRefusal(modelId, refusal, anthropic.endpoint, anthropic.headers)
+        : routeUnavailableMessage(modelId, refusal);
+    } else {
+      message = anthropic
+        ? unservedModelMessage(modelId, anthropic.endpoint, anthropic.headers)
+        : unservedModelText(modelId);
+    }
+    sendJson(res, 400, { error: { message } });
     return null;
   }
 

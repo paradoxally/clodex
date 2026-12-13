@@ -25,14 +25,14 @@ clodex models                  # 3. pick favorite models and aliases
 clodex models --alias sol=clodex:chatgpt:gpt-6.2-sol
 clodex models --alias luna=clodex:chatgpt:gpt-6-luna
 clodex models --alias terra=clodex:chatgpt:gpt-5.6-terra
-clodex patch                   # 4. (optional) patch Claude Code so those models are first-class
+clodex patch                   # 4. (Claude Code below 2.1.324 only) make those models first-class
 clodex claude                  # 5. launch Claude Code on an OpenAI model
 ```
 
 1. **Install** — puts the `clodex` command on your PATH.
 2. **Sign in** — opens ChatGPT in your browser and asks you to approve **clodex** as a connected app. clodex registers as its own app (not as the Codex CLI), so it shows up in your ChatGPT settings, where you can review its usage and disconnect it at any time. The token is stored in your OS credential store. The sign-in needs a browser on the same machine, because ChatGPT redirects back to `127.0.0.1`. (API-key users: `clodex providers add` instead. Already signed in with the older Codex sign-in? See [Moving from the Codex sign-in](#moving-from-the-codex-sign-in).)
 3. **Pick models** — an interactive manager for favorites (max 20) and short aliases like `sol` so you do not need to type the long names. Favorites drive the `/model` switch menu, proxy-mode routing, and the patcher.
-4. **Patch** *(optional but recommended for proxy mode)* — teaches the Claude Code binary to read your favorites and aliases at startup, so they pass model validation, appear in `/model`, and report their real context windows. Later model changes need only a new Claude Code session. Re-run after each `claude` update; `clodex patch --restore` undoes it. This step is required if you want to use clodex-routed models as subagents via the Agent tool.
+4. **Patch** *(Claude Code below 2.1.324 only; deprecated)* — on Claude Code 2.1.324 and later, skip this step: `clodex claude` and `clodex-claude` load [clodex's Claude Code mod](#clodexs-claude-code-mod), which lets agents use clodex models without changing the binary. On older versions, `clodex patch` teaches the Claude Code binary to read your favorites and aliases at startup, so they pass model validation, appear in `/model`, and report their real context windows (later model changes need only a new Claude Code session); it is required there if you want to use clodex-routed models as subagents via the Agent tool. Re-run after each `claude` update; `clodex patch --restore` undoes it.
 5. **Launch** — starts Claude Code bridged to the model you choose.
 
 ## Supported providers
@@ -103,7 +103,7 @@ The older `openai-oauth` provider signs in with the Codex CLI's identity and tal
 clodex providers auth chatgpt                           # sign in once
 clodex models                                           # add the "ChatGPT" models you use as favorites
 clodex models --alias sol=clodex:chatgpt:gpt-6.2-sol    # re-point each alias you use
-clodex patch                                            # if you patch Claude Code, re-run it
+clodex patch                                            # if you patch Claude Code below 2.1.324, re-run it
 clodex providers remove openai-oauth                    # optional, once you no longer need it
 ```
 
@@ -147,7 +147,7 @@ flowchart LR
 > Using Claude Code's agents view or background agents? Ask your Claude Code agent to read [docs/background-agents.md](docs/background-agents.md) and set it up for you — one global `clodex server --proxy` plus the `clodex-claude` wrapper bin bridges every claude process automatically.
 
 > [!TIP]
-> Using the Claude Code VS Code extension? `clodex-claude` launches your verified clodex-patched install in place of the extension's bundled binary, so clodex models appear in its model picker; follow the [VS Code setup](docs/background-agents.md#vs-code-model-picker). On Windows, `clodex install-vscode-launcher` first builds the `.exe` the extension needs to launch Claude Code through `clodex-claude`; see [docs/windows-setup.md](docs/windows-setup.md).
+> Using the Claude Code VS Code extension? Point it at `clodex-claude`; follow the [VS Code setup](docs/background-agents.md#vs-code-model-picker). On Claude Code 2.1.324 or later, `clodex-claude` loads clodex's Claude Code mod into the extension's own Claude Code, so agents can use clodex models and `/model <alias>` works, but the model picker shows no clodex rows. If you have a verified clodex-patched install of the same build, it launches that instead, with clodex rows in the picker, when the extension's Claude Code is below 2.1.324, the mod is switched off or cannot be set up for that launch (for example without a running `clodex server --proxy`, or with Claude Code's PowerShell tool on), or you are on Windows. On Windows, `clodex install-vscode-launcher` first builds the `.exe` the extension needs to launch Claude Code through `clodex-claude`; see [docs/windows-setup.md](docs/windows-setup.md).
 
 ## CLI reference
 
@@ -165,7 +165,7 @@ Launch Claude Code bridged to configured model providers. Unrecognized flags (an
 | `--fast` | Request fast mode (`service_tier=priority`) on ChatGPT-plan routes (`chatgpt` or `openai-oauth`); equivalent to `CLODEX_SERVICE_TIER=fast` |
 | `--provider <id>` | Endpoint mode only: boot provider id of a configured provider (e.g. `chatgpt`, `openai`, `openai-oauth`, `opencode-go`, `ollama-cloud`, or `custom-<name>`); with `--model`, skips the wizard |
 | `--model <id>` | Endpoint mode only: boot model id; with `--provider`, skips the wizard |
-| `--context <model=stop>` | Use a different share of a model's context window for this launch only; never saved. Reaches Claude Code through the exported catalog, so a binary patched by `clodex patch` keeps the saved window until the stop is saved with `--save` and a new session starts |
+| `--context <model=stop>` | Use a different share of a model's context window for this launch only; never saved. Reaches Claude Code through the exported catalog, so a binary patched by `clodex patch` keeps the saved window: below Claude Code 2.1.324, save the stop with `--save` and start a new session; from 2.1.324, run `clodex patch --restore` so the mod loads instead |
 | `--help`, `--version` | Help / version |
 
 Notes:
@@ -226,7 +226,25 @@ clodex server --endpoint --quick --providers favorites
 clodex server --proxy
 ```
 
+### clodex's Claude Code mod
+
+On Claude Code 2.1.324 and later, `clodex claude` and the `clodex-claude` wrapper load a Claude Code mod that ships inside the clodex package, so agents can use clodex models without `clodex patch` and without any change to the Claude Code binary. Both warn at launch if they cannot load it (for example, when something else occupies `~/.clodex/claude-mod/`). Nothing is installed into `~/.claude`: a launch passes the mod to Claude Code with `--plugin-dir` and environment variables, and clodex keeps its copy under `~/.clodex/claude-mod/`. Two kinds of launch get the environment variables only, with no `--plugin-dir` argument: one whose first argument is a Claude Code command word (such as `claude mcp` or `claude doctor`) or an entry flag such as `--version`, and, on Windows, one clodex has to start through a shell.
+
+- **Agents.** Claude Code's main model picks a clodex model for a subagent by opening the agent's prompt with a line such as `[model: sol]`; the Agent tool's description tells it which models this session can use. An agent call that still names `model: "sol"`, as a session created on a patched binary does, is routed the same way. An agent the mod cannot route is refused with the reason, never run on a different model.
+- **`/model sol` and `--model sol`** work as before. The mod does not add rows to the `/model` picker.
+- **Context windows.** The main model's window is set when the session starts and when you switch models. A subagent compacts at the session's window rather than its own; for an agent on a ChatGPT or other OpenAI-format model with a smaller window, [the context guard](#the-context-guard), on by default, answers its requests past that model's own compaction point with "prompt is too long", which prompts Claude Code to compact it (for windows of 113,000 tokens and up).
+- **Resume through clodex.** A session created through clodex and resumed with plain `claude` has no mod, so its tagged agents run on the parent's model.
+- **Agent teams.** Teammates that run inside the lead's session (`"teammateMode": "in-process"` in Claude Code's settings) can start agents on clodex models as the lead can. A teammate Claude Code opens in its own tmux pane gets only part of the lead's settings (iTerm2 panes are untested). It runs on the model it was given (tested in proxy mode and with a local endpoint gateway), but it cannot name a clodex model for its own agents: its Agent tool does not list them, so its model may pick a Claude model instead, and a clodex model it names is refused with a reason that says so. It also assumes a 1M-token window for a clodex model, so it may compact too late for a model with a smaller one. Use in-process teammates with clodex models.
+- **A server started before you updated clodex** cannot tell the mod which models it serves; restart it once. `clodex-claude` says so when it finds one.
+- **Organizations that allow only managed mods.** If your organization's managed settings turn on Claude Code's `allowManagedModsOnly`, Claude Code leaves clodex's mod out, and agents cannot use clodex models. A launch that loads the mod warns about it: `clodex claude` with its other launch warnings, and `clodex-claude` for an editor or SDK chat or when its errors go to a terminal. An agent refused because its `[model: …]` line went unread names the policy as the likely cause. clodex reads the managed settings files it can (not the Windows registry), so the warning is a strong hint rather than a certainty. An administrator can install the mod: the clodex package ships it ready to copy as a Claude Code plugin marketplace in `dist/claude-mod/` (its README lists the managed settings that enable it, which go in the same managed settings that turn the policy on). The mod's build id, which is in the plugin's name, changes only when the mod itself changes, not with every clodex release; when users move to a clodex whose mod is a new build, those warnings name the new folder and the setting to change. A managed copy installed from clodex 2.23.0 predates this: once users upgrade, and while it is the only clodex copy the managed settings enable, it refuses agents that ask for a clodex model with advice to restart background sessions (`claude daemon stop --any`), which does not help. Install the new folder and change the `enabledPlugins` entry to its name instead.
+- **Turning it off.** Set `"claudeMod": "off"` in `~/.clodex/config.json`, or `CLODEX_CLAUDE_MOD=off` for one process. With the mod off, agents on Claude Code 2.1.324 and later cannot use clodex models unless the binary is patched, and from 2.1.339 not at all.
+- **A patched binary** gets no mod: clodex leaves it out of a binary that carries a clodex patch. Run `clodex patch --restore` to return Claude Code to stock and use the mod. It restores the Claude Code `clodex patch` targets; if `CLODEX_CLAUDE_PATH` launches a different one, set `TWEAKCC_CC_INSTALLATION_PATH` to that binary for the restore (the launch-time notice about an out-of-date patch prints the exact command).
+- **What you give up by dropping the patch.** The patch also gave the commands Claude Code runs for you — the Bash tool, hooks, MCP servers — your own network settings (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`) in place of the ones clodex sets so Claude Code reaches its proxy. Without the patch, hooks and MCP servers inherit clodex's values. The Bash tool gets yours back in a proxy-mode launch outside Windows, from an env file the mod carries ([details](docs/background-agents.md#setup-steps)); elsewhere its commands inherit clodex's values too. The mod does not add clodex models to the `/model` picker either, in the terminal or in an editor.
+
 ### `clodex patch`
+
+> [!WARNING]
+> `clodex patch` is deprecated and will be removed in a future release. From Claude Code 2.1.324, [clodex's Claude Code mod](#clodexs-claude-code-mod) does this without patching. After patching Claude Code 2.1.324 or later, `clodex patch` says so. From 2.1.339, Claude Code is compiled ahead of time and contains no JavaScript to patch: `clodex patch` explains that, changes nothing, and exits successfully.
 
 Patch the installed Claude Code binary so clodex favorites and aliases are first-class: accepted by the Agent tool's model field, listed in `/model`, resolved to their real ids, and reporting the correct context window.
 
@@ -244,13 +262,13 @@ On Windows, when Claude Code was installed with `npm install -g`, the `claude` o
 
 A patched Claude Code reads its clodex models at startup from `~/.clodex/claude-runtime.json` (under `$CLODEX_HOME` when that is set): your favorites and aliases, their context windows from provider metadata, and their effort levels. clodex rewrites that file whenever you change favorites, aliases or providers, so a change shows up in the next Claude Code session without patching again. Only enabled providers' models go in it: `clodex providers disable <id>` hides a provider's models from `/model` and the Agent tool, keeping its sign-in, and `clodex providers enable <id>` brings them back. If the file is missing or damaged, Claude Code starts with its own models only. A running `clodex server` keeps the providers it started with until you restart it, so a model whose provider was disabled after the server started still routes there until then.
 
-A pristine per-version backup is kept — recorded against the install it was made for, so a machine with two installs of one Claude Code version restores each from its own bytes — and a manifest (`~/.clodex/patch-state.json`) makes re-runs no-ops until the clodex patch itself or your Claude Code version changes — then the binary is restored first and re-patched fresh. `clodex claude` checks patch freshness at launch and offers to re-patch (a non-blocking notice when not interactive). Re-run `clodex patch` after every `claude` update.
+A pristine per-version backup is kept — recorded against the install it was made for, so a machine with two installs of one Claude Code version restores each from its own bytes — and a manifest (`~/.clodex/patch-state.json`) makes re-runs no-ops until the clodex patch itself or your Claude Code version changes — then the binary is restored first and re-patched fresh. Below Claude Code 2.1.324, `clodex claude` checks patch freshness at launch and offers to re-patch (a non-blocking notice when not interactive); from 2.1.324 it never offers the patch, and with the mod switched off it says how to switch it back on. Below Claude Code 2.1.324, re-run `clodex patch` after every `claude` update.
 
-If an editor has the Claude Code extension installed at a different version from the Claude Code `clodex patch` just patched — the extension and the CLI update independently, so they can end up on different versions — `clodex patch` warns and prints the commands that align them (for example `npm install -g @anthropic-ai/claude-code@2.1.276` then `clodex patch` for a global npm install, or `claude install 2.1.276` for a native install; any other install, such as Claude Code's own `~/.claude/local` install or a project's `node_modules`, is named with its path so you can update it with the tool that installed it). An editor launching Claude Code through `clodex-claude` runs the patched install only when the two builds match, so until then its model picker drops the clodex models. The editors checked are VS Code, VS Code Insiders, the VS Code remote server (`~/.vscode-server`), VSCodium, Cursor and Windsurf, each in its default extensions directory under your home; nothing is printed when none of them has the extension. The check compares version numbers only, so no warning does not prove the builds match, and it never modifies the extension directory.
+If an editor has the Claude Code extension below 2.1.324 installed at a different version from the Claude Code `clodex patch` just patched — the extension and the CLI update independently, so they can end up on different versions — `clodex patch` warns and prints the commands that align them (for example `npm install -g @anthropic-ai/claude-code@2.1.276` then `clodex patch` for a global npm install, or `claude install 2.1.276` for a native install; any other install, such as Claude Code's own `~/.claude/local` install or a project's `node_modules`, is named with its path so you can update it with the tool that installed it). An editor launching Claude Code through `clodex-claude` runs the patched install only when the two builds match, so until then its model picker drops the clodex models. The editors checked are VS Code, VS Code Insiders, the VS Code remote server (`~/.vscode-server`), VSCodium, Cursor and Windsurf, each in its default extensions directory under your home; nothing is printed when none of them has the extension. From 2.1.324, with the mod switched on, an extension gets no warning: `clodex-claude` loads the mod into the extension's own Claude Code, and moving the CLI to the extension's version would only trade the mod for a patched binary. With the mod switched off, the warning for such an extension tells you to switch it back on, never to install and patch its version, which from 2.1.339 cannot be patched. The check compares version numbers only, so no warning does not prove the builds match, and it never modifies the extension directory.
 
 #### Local patches (trusted code)
 
-Local patches are an explicitly enabled extension layer for private transforms that do not belong in clodex itself. Put one self-contained ES module at `~/.clodex/local-patches.mjs` (or `$CLODEX_HOME/local-patches.mjs`) and opt in with `clodex patch --enable-local-patches`. It must be a regular UTF-8 file no larger than 1 MiB. File presence alone never loads it.
+Local patches are an explicitly enabled extension layer for private transforms that do not belong in clodex itself. They are part of `clodex patch`, so like it they are for Claude Code below 2.1.324. Put one self-contained ES module at `~/.clodex/local-patches.mjs` (or `$CLODEX_HOME/local-patches.mjs`) and opt in with `clodex patch --enable-local-patches`. It must be a regular UTF-8 file no larger than 1 MiB. File presence alone never loads it.
 
 Enabling this feature executes that JavaScript with your full user permissions; it is not sandboxed. Only use code you trust. Clodex never searches the current project, its installation, dependencies, or `node_modules` for patches.
 
@@ -290,6 +308,22 @@ Manage favorite models (max 20) and short aliases. Favorites feed the endpoint-m
 | `--save` | With `--context`: store the stop as that model's default |
 | `--json` | Print resolved metadata for saved favorites as JSON (ids, aliases, context stop and windows, output limit, pricing boundary, effort levels). A model saved under several aliases lists them all in `aliases`, in saved order; `alias` is the first. Diagnostics go to stderr so stdout stays parseable |
 | `--help`, `--version` | Help / version |
+
+Alias names may not be Claude's own model words (`opus`, `haiku`, …) or look like an Anthropic
+model id (`claude-opus-9`); a name like `claude-review` is fine. An alias saved before this rule
+keeps working.
+
+If you remove an alias that a session or agent still uses, clodex refuses requests for it with
+"clodex does not serve '…'" instead of answering them with another model. In the default proxy
+mode a removed name that starts with `claude-` goes to Anthropic, which refuses it. A
+`clodex claude --endpoint` launch of one model serves your aliases for that model and refuses an
+alias for any other model, saying it is configured but this launch serves only the one model.
+
+clodex also refuses an agent whose prompt begins with a `[model: …]` routing tag that nothing in
+the session acted on, including a near miss such as `[Model: sol]` or `[model: sol] please`,
+rather than run it on another model. If you typed such a line by accident, reword it. The tag is
+the first line that is not blank, and it counts only when it starts in the first column: an indented
+code sample such as `    [model: string]` is ordinary prompt text.
 
 #### Daybreak aliases
 
@@ -372,7 +406,7 @@ Two things worth knowing about the numbers:
   Code assumes anyway, but that number is a guess, not a measurement — so
   `clodex models --context <model>=1m --save` raises it instead of being clamped back
   down to the guess. Clamping still applies in full wherever a window *is* published,
-  by the provider or by clodex's own catalog. A patched Claude Code picks the new
+  by the provider or by clodex's own catalog. A patched Claude Code below 2.1.324 picks the new
   window up in its next session. Set this model up
   before this version? Run `clodex providers refresh-models <provider>` once — an older
   clodex stored the guess as if the server had published it, and until you refresh it is
@@ -381,6 +415,51 @@ Two things worth knowing about the numbers:
   changed by more than 2x within a single day in the past. `max` reads whatever the
   catalog reports now and clamps to it, so a stale ceiling shrinks the stop rather
   than overshooting it.
+
+#### The context guard
+
+Claude Code compacts a conversation when it nears the window it was told about. A clodex
+model's window is often a pricing stop rather than a hard limit — a ChatGPT 272,000 window
+sits well below what the provider accepts — and Claude Code does not always know it: a
+subagent compacts at the session's window, not its own model's: for an agent on a 272,000-token
+ChatGPT model in a session with a 500,000-token window, Claude Code's default settings compact
+it near 467,000.
+The context guard answers that, and **it is on by default**.
+
+Turn it off with `CLODEX_CONTEXT_GUARD=off`, or `"contextGuard": "off"` in
+`~/.clodex/config.json`; the environment variable wins in either direction. Restart the gateway
+after changing it.
+
+| Mode | What it does |
+| --- | --- |
+| `enforce` (default) | Estimates each Claude Code request to a model clodex serves in OpenAI format (ChatGPT, the OpenAI API and other OpenAI-compatible providers) before sending it. Once a request reaches the point where Claude Code would auto-compact for that model — the window minus 33,000 tokens — the gateway answers with Claude Code's own `prompt is too long` error instead of sending it, which prompts Claude Code to compact near that model's own window |
+| `off` | Does nothing. Any value other than `enforce` or `off` also means `off` |
+
+What `enforce` does not do:
+
+- **The size is an estimate.** It is a local count of the request's bytes, not the provider's
+  tokenizer, so the guard can act somewhat early or late. If the estimate cannot be made, the
+  request is sent as if the guard were off.
+- **It is not a hard cap.** A compaction request is always sent, and so is a request that
+  compacting cannot shrink: a prompt whose first round of tool calls is larger than the window
+  on its own, or a request that is already a summary plus the newest round. A provider that accepts more than
+  the stop serves and bills those.
+- **It does nothing for windows below 113,000 tokens.** There a summary plus a round or two
+  can already fill the window, a refusal can end the turn, and the guard has not been shown
+  to do as well as Claude Code compacting on its own.
+- **It cannot raise a window.** An agent whose model has a larger window than the session's
+  still compacts at the session's point.
+- **It uses the window clodex reports.** When nothing gives a model's window (not the server,
+  clodex's catalog or a saved stop), that is clodex's fallback of 200,000. Raise it with
+  `clodex models --context <model>=<size> --save`.
+- **A request just after a compaction can itself be refused** when the summary plus the
+  rounds Claude Code kept exceed `min(threshold / 2, 100,000)` tokens. Claude Code then
+  compacts again.
+- **With auto-compact turned off in Claude Code, a refusal ends the turn**, in a main session
+  too, and before Claude Code's own stop for that window, while the provider may still have
+  room. If you work with auto-compact off, set the guard to `off`.
+
+Refusals are noted in the `--trace` debug log only.
 
 ### `clodex providers [subcommand]`
 
@@ -405,7 +484,7 @@ version rejections. Update clodex to a release supporting the required version t
 available again. Saved favorites and aliases are preserved but unavailable while their models
 are hidden: a patched model picker can still list them, and choosing one gets an error from
 clodex instead of reaching OpenAI ("model route … is unavailable" in the default proxy mode,
-"Unknown model" in endpoint mode). Older caches without this metadata need a refresh for newly
+"clodex does not serve …" from `clodex server --endpoint`). Older caches without this metadata need a refresh for newly
 discovered models. Known built-in models use their seeded minimums when absent from the cache
 and their seeded flags when discovery omits them. Models not using Responses-Lite do not send
 this version header and are not hidden by this check. This check does not establish your
@@ -664,7 +743,7 @@ clodex --version    # version
 ## Known limitations
 
 - Cost display inside Claude Code is inaccurate for routed third-party models (Claude Code applies its own pricing table).
-- In the endpoint-mode switch menu, the displayed context window reflects the launch model and does not update on live `/model` switches (Claude Code fetches window metadata once at startup). Proxy mode with `clodex patch` reports correct per-model windows.
+- In the endpoint-mode switch menu, the displayed context window reflects the launch model and does not update on live `/model` switches (Claude Code fetches window metadata once at startup). Proxy mode with `clodex patch` (Claude Code below 2.1.324) reports correct per-model windows.
 - ChatGPT-plan routes require `store:false` upstream; some OpenAI cache controls are intentionally omitted on them because they returned empty responses (Codex sign-in) or are rejected (`chatgpt`) during compatibility testing.
 - `clodex providers auth chatgpt` needs a browser on the same machine as clodex, because ChatGPT redirects back to `127.0.0.1`; OpenAI offers no device-code sign-in for it. Over SSH, forward the callback port before signing in (`ssh -L 1455:127.0.0.1:1455 <host>`), then open the printed sign-in URL in your local browser; if port 1455 was busy on the remote machine, forward the port shown in the URL's `redirect_uri` instead.
 - `chatgpt` models are served to Claude Code only (see [ChatGPT plan: Claude Code only](#chatgpt-plan-claude-code-only)).

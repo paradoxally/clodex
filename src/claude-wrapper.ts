@@ -30,6 +30,7 @@ import { constants as osConstants } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { OAUTH_ACCOUNT_ENV } from './oauth-account-selection.js';
 import { findClaudeBinary } from './claude-binary.js';
+import { forwardsInterruptToChild, planClaudeSpawn } from './claude-spawn.js';
 import { waitForTcpListenerCandidate } from './listener-ready.js';
 import {
   emitParentNotice,
@@ -49,7 +50,20 @@ import {
   wrapperSpawnShell,
   wrapperSubstitutionEligible,
 } from './wrapper-env.js';
-import { finalizeWrapperTarget, prepareWrapperTarget } from './wrapper-target.js';
+import {
+  finalizeWrapperTarget,
+  prepareWrapperTarget,
+  withFallbackAdvice,
+  type WrapperTargetDecision,
+} from './wrapper-target.js';
+import {
+  MOD_SETUP_FAILED_NOTICE,
+  SERVER_PREDATES_MOD_NOTICE,
+  wrapperClaudeModLaunch,
+  wrapperFallbackAdvice,
+  type WrapperLaunch,
+} from './wrapper-claude-mod.js';
+import { modReplacesPatchedCopy } from './wrapper-substitution-gate.js';
 import { exitAfterDrain } from './process-exit.js';
 
 const isWindows = process.platform === 'win32';
@@ -207,44 +221,102 @@ async function main(): Promise<void> {
   // explicit path authoritative; discovery must never pick a different binary.
   // On Windows this runs under the native launcher and reaches the spawn
   // fallback below, which starts a `.exe` directly — the selector accepts
-  // nothing else there.
+  // nothing else there. Where clodex's Claude Code mod and the Bash env file
+  // cover the extension's own binary, that binary runs with them instead
+  // (`modReplacesPatchedCopy`).
+  //
+  // clodex's Claude Code mod, from this package, on Claude Code 2.1.324 and later.
+  const prepareLaunch = (path: string, substitution: WrapperTargetDecision | undefined) => wrapperClaudeModLaunch({
+    claudePath: path,
+    args: claudeArgs,
+    env,
+    inherited: process.env,
+    state,
+    substitution: substitution?.reason,
+  });
+  let substitution: WrapperTargetDecision | undefined;
+  let launch: WrapperLaunch | undefined;
   if (
     handedInClaudePath
     && wrapperSubstitutionEligible(process.env, state)
   ) {
-    const target = finalizeWrapperTarget(prepareWrapperTarget(handedInClaudePath));
-    claudePath = target.path;
-    if (target.notice && wrapperInvocationIsChat(claudeArgs)) {
-      emitPreExecNotice(target.notice);
+    const own = await prepareLaunch(handedInClaudePath, undefined);
+    if (modReplacesPatchedCopy(own, state)) {
+      launch = own;
+    } else {
+      substitution = finalizeWrapperTarget(prepareWrapperTarget(handedInClaudePath));
+      claudePath = substitution.path;
     }
   }
+  launch ??= await prepareLaunch(claudePath!, substitution);
+  const chat = wrapperInvocationIsChat(claudeArgs) || process.stderr.isTTY === true;
+  // The fallback notice is dropped where the mod is loaded instead, and where it was wanted but
+  // could not be set up (only ever at the mod's floor), whose warning below is all that is said.
+  // Elsewhere the notice stands, and advises `clodex patch` only below the floor
+  // (`wrapperFallbackAdvice`).
+  if (substitution?.notice && wrapperInvocationIsChat(claudeArgs) && !launch.modLoaded && !launch.modSetupFailed) {
+    emitPreExecNotice(withFallbackAdvice(substitution.notice, wrapperFallbackAdvice(launch, process.env)));
+  }
+  if (launch.modSetupFailed && chat) emitPreExecNotice(MOD_SETUP_FAILED_NOTICE);
+  if (launch.serverPredatesMod && chat) emitPreExecNotice(SERVER_PREDATES_MOD_NOTICE);
+  const managedNotice = chat ? launch.managedModNotice() : null;
+  if (managedNotice !== null) emitPreExecNotice(`clodex-claude: ${managedNotice}`);
+  const launchEnv = launch.env;
 
-  execIntoClaude(claudePath!, claudeArgs, env);
+  execIntoClaude(claudePath!, launch.args, launchEnv);
 
-  // Only reached when exec is unavailable or failed. A shell is used only for
-  // Windows .cmd/.bat launchers, which Node cannot spawn directly; a native
-  // .exe is spawned directly so its arguments never cross cmd.exe.
-  const child = spawn(claudePath!, claudeArgs, {
-    stdio: 'inherit',
-    env,
-    shell: wrapperSpawnShell(process.platform, claudePath!),
-  });
+  // Only reached when exec is unavailable or failed. On Windows a native .exe —
+  // handed in, or the one behind an npm .cmd launcher — is spawned directly so
+  // its arguments never cross cmd.exe; a .cmd/.bat that cannot be followed to
+  // one keeps the shell Node requires to start it.
+  const plan = planClaudeSpawn(
+    process.platform,
+    claudePath!,
+    wrapperSpawnShell(process.platform, claudePath!),
+  );
+  // On Windows the console delivers a Ctrl+C to the child itself, and libuv's kill('SIGINT')
+  // there is TerminateProcess, so nothing is forwarded. The no-op listener is installed before
+  // the spawn and removed once the child has ended, so Node's default exit cannot take the
+  // wrapper down under a running child.
+  const ignoreInterrupt = (): void => {};
+  const guardsInterrupt = !forwardsInterruptToChild(process.platform);
+  if (guardsInterrupt) process.on('SIGINT', ignoreInterrupt);
+  const end = (code: number): void => {
+    process.off('SIGINT', ignoreInterrupt);
+    exitWrapper(code);
+  };
+  const failedToLaunch = (err: unknown): void => {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`clodex-claude: failed to launch ${claudePath}: ${message}\n`);
+    end(127);
+  };
+  // Node throws here, rather than emitting 'error', for most spawn failures — on Windows a
+  // non-program named claude.exe (EFTYPE), or a .cmd without a shell (EINVAL).
+  let child: ReturnType<typeof spawn>;
+  try {
+    // No clodex-added argument crosses a cmd.exe command line; a shell spawn carries the mod in
+    // the environment alone.
+    child = spawn(plan.file, plan.shell ? claudeArgs : launch.args, {
+      stdio: 'inherit',
+      env: launchEnv,
+      shell: plan.shell,
+    });
+  } catch (err) {
+    failedToLaunch(err);
+    return;
+  }
 
-  const forward = (signal: NodeJS.Signals) => child.kill(signal);
-  process.once('SIGINT', () => forward('SIGINT'));
-  process.once('SIGTERM', () => forward('SIGTERM'));
+  if (!guardsInterrupt) process.once('SIGINT', () => child.kill('SIGINT'));
+  process.once('SIGTERM', () => child.kill('SIGTERM'));
 
-  child.on('error', err => {
-    process.stderr.write(`clodex-claude: failed to launch ${claudePath}: ${err.message}\n`);
-    exitWrapper(127);
-  });
+  child.on('error', failedToLaunch);
   child.on('exit', (code, signal) => {
     if (signal) {
       const signum = osConstants.signals[signal as keyof typeof osConstants.signals];
-      exitWrapper(signum ? 128 + signum : 1);
+      end(signum ? 128 + signum : 1);
       return;
     }
-    exitWrapper(code ?? 0);
+    end(code ?? 0);
   });
 }
 

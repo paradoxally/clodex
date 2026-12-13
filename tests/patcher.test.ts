@@ -29,10 +29,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildModelMetadata } from '../src/model-metadata.js';
 import { parseGitHubCopilotModels } from '../src/registry/github-copilot-models.js';
+import { buildDesiredPatchConfig, buildPatchModelConfig } from '../src/claude-identities.js';
 import {
   applyPatch,
-  buildPatchModelConfig,
-  buildDesiredPatchConfig,
   computePatchConfigHash,
   evaluatePatchState,
   getPatchManifestPath,
@@ -837,13 +836,14 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
   //     the version alone (no need to make every install repatch).
   //
   // Scope caveat: this hashes the transform file, the constants that are
-  // emitted into its child-network patch, and the runtime reader it emits. patch-transforms.ts also imports
+  // emitted into its child-network patch, the runtime reader it emits, and the
+  // effort projection that shapes the effort patches. patch-transforms.ts also imports
   // `isReservedModelAlias`, so a change reaching the transforms from
   // model-aliases.ts will not trip this guard. That import feeds a `fail()` gate
   // only, so it can turn a patch into a hard PatchApplyError but cannot silently
   // alter the bytes of a patch that succeeds — the failure mode this guard exists
   // to prevent. It catches the common case (a direct edit), not every possible one.
-  it('is re-pinned deliberately whenever patch-transforms.ts changes', () => {
+  it('is re-pinned deliberately whenever a transform source changes', () => {
     // Normalize line endings: a Windows checkout with core.autocrlf=true would
     // otherwise fail this guard with zero source change, which is exactly the
     // "re-pin without thinking" reflex the guard is meant to avoid.
@@ -851,12 +851,13 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
       '../src/patch-transforms.ts',
       '../src/network-env.ts',
       '../src/claude-runtime-reader.ts',
+      '../src/native-effort.ts',
     ].map(path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n'))
       .join('\n');
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
       version: 25,
-      digest: '09c567a3773c7710b618ee5647bd56af880441ba0dfcbd65c50d0af6d333fc8c',
+      digest: 'e971e4d78cd8615dc615a89fe7b84d07bc38b3af29080ce158ddfec635ec2036',
     });
   });
 });

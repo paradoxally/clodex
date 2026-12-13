@@ -14,10 +14,68 @@ Both `clodex claude` and `clodex server` support:
 - **proxy** — selective MITM of `api.anthropic.com` (`src/http-proxy/`): Claude Code keeps its
   normal Anthropic auth; request model ids matching `clodex:{provider}:{model}`
   (`HTTP_PROXY_MODEL_PREFIX` in `src/http-proxy/routes.ts`) or saved aliases
-  (`src/model-aliases.ts`) route to OpenAI; everything else passes through untouched. Routed
+  (`src/model-aliases.ts`) route to OpenAI; any other `claude-…` id or Claude model word passes
+  through untouched, and any other id is refused locally (below). Routed
   requests go to the same per-launch gateway (`startProxyCatalog`) endpoint mode uses, and the MITM
   forwards the client's `User-Agent` with them: that gateway serves Sign in with ChatGPT (`chatgpt`)
   models to Claude Code only (`src/chatgpt-terms.ts`; see `registry-and-server.md`).
+
+### Refusals before any upstream
+
+All three Anthropic-format ingress points — `startProxyCatalog`, the MITM, and `clodex server`'s
+`/anthropic/v1/messages` — refuse two things with a 400 before choosing passthrough or
+translation. The texts and the id classes come from `claude-mod/hooks/tag.ts`, which Claude Code
+will also load as part of clodex's mod, so it imports nothing; the request-aware wording is
+`src/model-refusals.ts`.
+
+- **A model id nothing serves.** A route always wins. Without one, each gateway passes on only
+  what `passesWithoutRoute(mode, id)` allows. The MITM forwards any `claude-` id: Anthropic answers,
+  or refuses a removed `claude-…` alias with its own 404, never with another model. The private
+  endpoint answers only a *stock* Claude id (`isStockClaudeId`: `claude-<digit>…` or
+  `claude-<family>-<digit|preview>…`) with its launch model, because it has no path to Anthropic;
+  a removed alias, `claude-review` included, is refused rather than answered by a different model.
+  `clodex server --endpoint` has no fallback and refuses every unknown id. The asymmetry between
+  the MITM and the private endpoint is deliberate and pinned by tests.
+- **The tag backstop.** An agent request (`x-claude-code-agent-id`) whose own directive opens with a
+  `[model: …]` tag, well-formed or not, was routed by nothing, so it would run on whatever model it
+  names. "Opens with" means the first column of the first non-blank line, with only a byte-order
+  mark and blank lines (empty, or only spaces, tabs and `\r`) before it; a model that opens a prompt
+  with a newline still means its tag. An indented line (a Markdown code sample) is prompt text,
+  after blank lines or not. The same rule reads near misses and later messages. The directive is a
+  fork's Agent-call `prompt` (found by structure: a `tool_result` paired with an `Agent` `tool_use`
+  in the nearest earlier assistant message, directly followed by a `<fork-boilerplate>` text block),
+  otherwise the first non-reminder text of `messages[0]`. It never reads quoted text or unwraps a
+  workflow frame, so a tagged workflow agent with no mod is outside its reach. Later messages to an
+  existing agent (SendMessage, a resume, the user typing to it) are read too: every text block of
+  the latest user message, tool results never. A block that is exactly one of Claude Code's delivery
+  frames or wrappers (`deliveredMessage` in `tag.ts`, which the mod also applies to a resumed
+  agent's message: the coordinator's `ous()`, the user's `trr()`, the peer frame `jMn()` another
+  agent's SendMessage arrives in and the `<agent-message from="…">` wrapper inside it, each matched
+  by its full opening and ending, bare or inside a `<system-reminder>` / `<system-reminder id="…">`
+  wrapper) gives the message it carries; any other reminder is skipped; plain text is read as it is.
+  A later message is refused only when its tag names a model other than the request's wire model,
+  compared by the gateway's own lookup (`RouteIdentity`: same route and same route options, so a
+  Daybreak alias differs from its plain target). On the private endpoint that is the route each id
+  is actually served on, the launch-model fallback included, so a native `haiku` agent on a
+  one-model Qwen launch runs on, and may be told `[model: qwen]`. Not covered: a queued message
+  Claude Code folds into a tool result's content, and any frame Claude Code adds later.
+  `tests/tag-backstop-corpus.test.ts` scores it against hand-labelled captures from Claude Code
+  2.1.324 and 2.1.340.
+- **Refusals never echo prompt text.** Claude Code classifies an API error by substring
+  ("prompt is too long" in any case triggers compaction). A malformed tag's refusal quotes only
+  the key it appears to name; every quoted value is cut to id characters and 64 characters, and
+  `refusal()` in `tag.ts` drops the values (or falls back to a plain text) if the result still
+  holds a phrase from `CLASSIFIER_PHRASES`, which lists the phrases Claude Code 2.1.337's error
+  classifiers test. Re-derive that list when a new release changes them.
+- **A one-model endpoint launch** (`singleModelAliases`) serves every saved alias whose target is
+  the launched model, and refuses an alias for another model as "configured, but this launch
+  serves only …", never as an unknown id. Translated and Anthropic-format launches both start their
+  gateway through `startSingleModelGateway` in `src/cli.ts`, so neither can start without the
+  aliases. `tests/launch-alias-wiring.test.ts` drives every gateway-starting launch path.
+
+A refusal of a subagent's `messages` request ends "The agent was NOT started. Do not retry it on a
+different model; tell the user." Main-loop requests, token counts and OpenAI-format clients get the
+plain text.
 
 **Defaults:** `resolveBridgeMode(command, explicit, {persist})` in `src/config.ts` —
 `claudeBridgeMode`/`serverBridgeMode` prefs. An explicit `--endpoint`/`--proxy` applies to that run
@@ -25,6 +83,339 @@ only and is **never auto-persisted**; persisting requires `--save-mode` alongsid
 (`--save-mode` alone is an arg-parse error). With no flag and nothing saved, both commands default
 to **proxy** (works with existing Claude auth; non-TTY gets the same default without prompting).
 `--dry-run` never persists. `--proxy` is the only spelling; the former `--http-proxy` alias is gone.
+
+## clodex's Claude Code mod
+
+`claude-mod/` (the hooks module `hooks/register.ts`, the tag grammar `hooks/tag.ts`), launch side in
+`src/claude-mod-*.ts`, `src/wrapper-claude-mod.ts` and `src/gateway-bridge.ts`.
+
+From Claude Code 2.1.339 the binary is AOT-compiled and `clodex patch` has nothing to edit. Agents
+reach clodex models through a mod instead: a subagent's prompt opens with `[model: <alias>]`, the
+mod's `agent.spawn` hook strips that line and sets the agent's model, and its `tool.call` hook turns
+a leftover Agent `model: "sol"` (a session created under the patch) into the tag first. Whatever
+the mod cannot route it refuses with a reason; it never lets a tagged agent run on another model.
+
+- **Build and identity.** `pnpm build` (tsup's `onSuccess`, `scripts/build-claude-mod.mjs`) copies
+  `claude-mod/` into `dist/claude-mod/clodex-<id>/` and stamps a build id, a hash of the mod's files
+  alone, into the plugin name `clodex-<id>` and the mod's `OWN_ID`. The clodex version is not part of
+  it: a release that leaves the mod's files alone keeps its id, so a managed install (below) lasts
+  until the mod changes. `dist/claude-mod/` is a directory marketplace, `clodex`, with that one plugin
+  and a README for administrators. The launcher reads the id back from the marketplace and the
+  plugin's own manifest and sets `CLODEX_MOD_ID`; while that build is loaded, a mod of any other
+  build is inert in that session.
+- **The packed gate** (`scripts/packed-gate.sh`, run before a release is approved; how to run it is
+  in `RELEASING.md`) checks all of this on the installed tarball rather than the working tree: the
+  shipped folder, one build id across `plugin.json`, `OWN_ID`, a re-hash of the shipped files and
+  what both launchers set, and, given real Claude Code binaries, the marker, a routed tag, the mod
+  switch as rollback, and a skewed previous-release server. CI's `packed` job runs the structural
+  part on every pull request. Its stub upstream, launch helpers (`lib.sh`) and real-launch legs
+  (`legs.sh`) live in `scripts/packed-gate/`; new mod-leg assertions go in `mod_leg` as
+  `check NAME DETAIL -- COMMAND`, and must require an exit status and exact output. Run
+  `scripts/packed-gate.sh --self-test` after changing the gate.
+- **Roll call.** A warm `claude --bg` process keeps the environment of the launch that started it,
+  while the launch that claims it brings its own plugin folders, so after an upgrade the environment
+  can name a build that is not loaded at all. Claude Code gives a mod no list of the other loaded
+  mods, and a mod loaded after the session started runs its hooks before its own late
+  `session.start`, which nothing awaits (2.1.337 bundle), so no build can tell "the named build is
+  absent" from "not seen yet". Every build adds `<id>@<contract>` to `CLODEX_MOD_LOADED` (process
+  env, shared by every plugin) on entry to every hook; a build the environment does not name never
+  routes: until the named build shows up there it refuses tags with the restart command
+  (`claude daemon stop --any`), and after that it stays inert. Where managed settings allow only
+  managed mods, the refusal adds the administrator's remedy (below). When the environment names no build
+  at all, the refusal also names a pane teammate (below) and the `in-process` setting, since the
+  restart does nothing for one. One build routes, or none does and
+  tags are refused, in any interleaving. `CLODEX_CLAUDE_MOD` set to `0`/`false`/`no`/`off` (any
+  case) in the session's environment makes every build inert. Launchers scrub an inherited roll
+  call with the other mod variables.
+  Builds before the id stopped hashing the clodex version (2.23.0) skip a roll-call entry without an
+  `@`, so every build keeps writing one.
+- **Managed mods only.** With `allowManagedModsOnly` in the options of Claude Code's built-in
+  `cc-plugin-sec-default` plugin, read from the policy source only, Claude Code leaves out the
+  hooks module of every mod that managed settings do not enable, ours from `--plugin-dir` included,
+  and logs why only to its debug log (2.1.337 bundle; the strings are in 2.1.341). Managed settings
+  enable a plugin by `name@marketplace: true`, exactly, with no wildcard; a `--plugin-dir` copy whose
+  name a managed entry names is locked out ("blocked by managed settings"). So an administrator
+  copies `dist/claude-mod/` and enables `clodex-<id>@clodex`; Claude Code then runs that copy and
+  keeps the launch's same-named one out. The policy changes nothing about how a launcher passes the
+  mod, so it never acts on its approximate reading of managed settings beyond the warning.
+  - `src/managed-mod-policy.ts` reads the managed folder (`managed-settings.json`, then the
+    `managed-settings.d/*.json` drop-ins by name), the macOS managed-preferences files (through
+    `plutil`, only when one exists) and the server-managed cache (`remote-settings.json` in Claude
+    Code's config folder). Like Claude Code (`xU`, `en`) it uses only the highest of those that has
+    settings, unless the first one at or above it to set `managedSourcesBehavior` says `"merge"`.
+    It reads `allowManagedModsOnly` only under the full plugin name, as Claude Code's check (`ict`)
+    does. Approximate on purpose, since it only decides a warning: it does not check that a source
+    is trusted (a managed file this account can write, an unconfirmed server-managed cache) and does
+    not read the Windows registry.
+  - Both launchers warn at launch when the policy is on and the settings in use do not enable this
+    build (`managedModNotice`), naming the folder to copy and the entry to enable, and saying so when
+    the entry sits in a lower source that has no effect. `clodex claude` reports it with its other
+    launch problems (`reportLaunchProblem`); `clodex-claude` prints it for an SDK chat launch or a
+    terminal stderr, like its other notices.
+  - The gateways' refusal of an unread tag adds the same sentence as "the likely cause"
+    (`managedPolicyCause` in `src/model-refusals.ts`), read only when it refuses, and dropped when it
+    carries a classifier phrase (a path holding `fallback`, say). An Agent call that names `model:
+    "sol"` instead fails Claude Code's own schema check before any gateway sees it. It describes the
+    gateway's machine and package, not the session's, so `clodex server --listen network`, whose
+    clients may be elsewhere, leaves it out.
+  - A managed copy of another build, in a session whose environment names a different one, refuses
+    tags with both remedies (`managedStaleText`): the administrator installs the named build, or,
+    for a warm background process from before an upgrade, the restart. A build id cannot say which
+    is newer. It reads the policy with `$.settings.read({ source: 'policy' })`, and under it a build
+    whose hooks run is a managed one.
+  - Measured for this change on Linux with Claude Code 2.1.341, in a container against a stub
+    upstream: a root-owned managed copy the user cannot write loads in place and routes a tagged
+    agent, with nothing written into it. (#372's reporter saw a managed copy admitted and its hook
+    run, but drove no routed request.)
+  - A managed `enabledPlugins` entry for this build silences the warning unless clodex is certain
+    Claude Code cannot load it: the settings in use all declare its marketplace (under
+    `extraKnownMarketplaces` or the older `additionalMarketplaces`) as the same local folder, at an
+    absolute path once `~` is expanded, and that folder plainly lacks the build
+    (`marketplaceLacksPlugin`: no manifest file, a manifest listing named plugins but not it, or
+    nothing at all where its entry points; a manifest it cannot read or parse, a plugin list of
+    another shape, or a file where the folder belongs counts as holding it). Anything
+    else is taken on trust, because Claude Code can also admit a plugin through a strict allowlist
+    and a registered marketplace, resolves disagreeing sources under merge, and loads a plugin folder
+    without its own manifest; a warning that says agents cannot use clodex models when they can is
+    worse than none.
+- **Pane teammates.** With `teammateMode` `tmux`, Claude Code starts each agent-team teammate as a
+  new `claude` process in a split pane: tmux's environment, plus what Claude Code forwards from the
+  lead. Observed on 2.1.341 (darwin-arm64), 2026-12-10:
+  - **What the process gets:** `--plugin-dir`, `--model <name>` and `--settings` from the lead, plus
+    the proxy variables, `NODE_EXTRA_CA_CERTS`, `CLAUDE_CONFIG_DIR` and `ANTHROPIC_BASE_URL`.
+  - **What it lacks:** every `CLODEX_*` variable, `CLAUDE_CODE_MAX_CONTEXT_TOKENS`,
+    `CLAUDE_ENV_FILE` and `ANTHROPIC_API_KEY`.
+  - **What works:** the lead's mod routes the teammate's own spawn, so the teammate runs on its
+    clodex model (proxy mode, and a `--listen local` endpoint gateway).
+  - **What doesn't:**
+    - Its own Agent calls that name a clodex model (a tag, or `model`) are refused: with no
+      `CLODEX_MOD_ID` the mod there is unnamed (see the roll call above). Its Agent description
+      gains no clodex text either, and once a luna teammate told to use `sol` sent
+      `model: "sonnet"` instead, so nothing refused it.
+    - Read from the code, not measured: an untagged bare alias (a Workflow `{ model }`, an agent
+      definition's `model`) is not refused there and can reach the gateway, which serves it only if
+      that alias's target route exists.
+    - Claude Code assumes a 1M window for a clodex model it doesn't recognise, so auto-compaction
+      may come too late for a smaller window (the window was observed; compaction was not).
+  - **Endpoint launches:** the teammate had no `ANTHROPIC_API_KEY`, and its header showed the
+    claude.ai plan. A `--listen local` gateway served it; one that needs its password is unverified.
+  - **Not measured:** `iterm2` and `auto`.
+  - **In-process teammates** (`teammateMode` `in-process`, set in the lead's settings, then restart
+    the lead; per the 2.1.337 bundle a `--teammate-mode` launch flag overrides the setting) share
+    the lead's process and environment. A luna in-process teammate's own `sol` agent was routed.
+- **Materialised, never loaded from npm.** Claude Code writes type definitions into the plugin
+  folder it loads, so every launcher (and `clodex server`) publishes its build to
+  `$CLODEX_HOME/claude-mod/<id>/` by fresh sibling + rename, never rewriting a populated folder. A
+  folder whose files no longer match the package is left alone and the build goes to `<id>-<n>`.
+  Folders unused for 30 days, bridge files whose `pid` is dead, and bridge temporaries older than an
+  hour are swept at the same moment. Every deletion is conditional on identity: the sweep renames
+  a folder or bridge aside, checks that it is still the one it judged (a folder's age, a bridge's
+  `instance` nonce), and only then deletes it, otherwise it puts it back
+  (`removeFileIfSame`, `src/publish-folder.ts`), so a launcher reusing a folder or a gateway
+  restarting on the same port never loses its file. Where `link` is unavailable (FAT, exFAT, some
+  network shares) a file that is not the target goes back as a copy created with `O_EXCL`, so a
+  newer file at the name is never overwritten; a reader can then see it empty for one read.
+- **The bridge file.** Every gateway — `startProxyCatalog` (every private endpoint launch,
+  `startProxy` included), the proxy-mode MITM (for its own port, from its inner adapter's map) and
+  the standalone endpoint server — writes `$CLODEX_HOME/claude-mod/bridges/<mode>-<port>.json`
+  atomically at start and removes its own at close (only while its `instance` nonce is still the
+  file's): `contract`, `pid`, `instance`, `mode`, `port`, `lookup`, `baseWindow`, and `routes`
+  keyed as that gateway's map is keyed, built from the map that serves requests. A served key
+  carries `label`, `window`, `advertise` and `identity` (`routeIdentityKey` of the route serving it,
+  so an alias and its target compare equal and a Daybreak copy does not); a refused key carries
+  `unavailable`. `lookup` is how the gateway finds a key for an id, and the mod looks up the same
+  way through `routeLookupKey` (`tag.ts`): `route-id` (`startProxyCatalog`, the MITM) drops
+  `[1m]`/`[2m]` and a Google `models/` prefix; `exact` (the standalone server) drops only the
+  decorations Claude Code itself removes before sending. The mod reads it on every hook and
+  judges it alone: this session's port (`HTTPS_PROXY` or `ANTHROPIC_BASE_URL`), a contract it
+  knows, a writer still alive (`kill -0`; skipped where it cannot run, on Windows). The launcher
+  names the path in `CLODEX_MOD_DATA` and seeds the window from the same file, judged by the same
+  function (`judgeBridge`, `tag.ts`: contract, whole file, the port the launched session sends to)
+  plus a live writer (`isPidAlive`), so a file the mod would not route by seeds nothing. An endpoint
+  launch's private gateway seeds the window the launch already wrote for its own model without
+  reading the file: that value is the launch's either way, and the mod moves it only while it
+  routes by a live bridge.
+- **Injection** (`planClaudeMod`, `withPluginDirArg`, `withClaudeModEnv`): on Claude Code 2.1.324
+  or later (`--version` of the binary about to start, exit 0 only; after 5 s its whole process tree
+  is killed — a process group on POSIX, a background `taskkill /T` on Windows that the answer never
+  waits for; an unreadable version gets the mod). The answer
+  is cached in `$CLODEX_HOME/claude-versions.json` by the identity of the file actually started
+  (real path, device, inode, size, mtime, ctime; on Windows the `.exe` behind npm's `.cmd`), and
+  only for a native Claude Code binary — a Bun executable whose entry module is `<root>cli` and
+  which carries `<root>src/plugins/functionHooks/hooks-worker/hooks-worker.js`, the worker mod
+  hooks run in (`isNativeClaudeCodeBinary`, read once per cache miss; both present in every build
+  read from 2.1.324 to the AOT 2.1.340, all eight platforms of 2.1.335). A version manager's shim (asdf's script,
+  mise's native shim) or a forwarder picks its binary per project behind one file, so it is asked
+  on every launch. Never written on `--dry-run`; a launch whose first argument is
+  `--version`/`-v`/`-V`/`--help`/`-h` is not probed at all, by the mod planner or the launch-time
+  patch check, and is decided as for an unknown version. Then `--plugin-dir <folder>` goes in front of the argv — never appended — unless `argv[0]` is a
+  command word or an entry flag (`CLAUDE_COMMAND_WORDS`, `CLAUDE_ENTRY_FLAGS`) or the argv already
+  names the folder, or (wrapper only) the binary gave no Claude Code version: an unknown binary's
+  argv is never edited, since `--plugin-dir` in front of another program's arguments (a `node`
+  running a script) breaks it; the environment gains `CLAUDE_CODE_PLUGIN_DIRS`, `CLODEX_MOD_ID`,
+  `CLODEX_MOD_DATA` and the window seed. The argument is what survives a caller's `--settings`
+  replacing `CLAUDE_CODE_PLUGIN_DIRS`. Every launch first removes what an earlier clodex launcher
+  passed down (`scrubInheritedModEnv`; `clodex claude` does it before `buildChildEnv` writes the
+  launch's own window, `claudeModLaunchBase`, so a fresh window equal to an inherited seed is
+  kept). Nothing is injected below the floor, with the switch off (`CLODEX_CLAUDE_MOD` or
+  `claudeMod` in config.json set to `0`, `false`, `no` or `off`, any case; the variable wins), or
+  into a binary that carries a clodex patch (`clodex claude`: the manifest's binary by real path,
+  version, size and hash, and a manifest without a hash is not patched; the
+  wrapper: the VS Code selector's verdict where it settled the bytes, else size then hash of the
+  file the spawn starts).
+- **A forced subagent model.** While `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` is true (`1`/`true`/`yes`/
+  `on`), Claude Code drops every agent's own model — the Agent tool's, a definition's, the one a
+  hook sets, a Workflow `agent()`'s (that one before any hook sees it) — and runs the agent on
+  `CLAUDE_CODE_SUBAGENT_MODEL`, or its parent's model when that is unset or `inherit` (2.1.337
+  bundle; the same strings in 2.1.340). Model mix writes both variables. The mod routes a tag only
+  when it is exactly `CLAUDE_CODE_SUBAGENT_MODEL`'s value, and refuses every tag while the agent
+  would run on its parent's model, naming the variable; its Agent description says the choice is
+  off instead of listing models. A Workflow `{ model }` cannot be refused: Claude Code clears it first and logs
+  `Workflow agent model "<id>" ignored`.
+- **Other models Claude Code picks after the hook** (2.1.337, the strings in 2.1.323 and 2.1.340).
+  `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` (not empty or `inherit`) replaces the model of every agent
+  inside a Workflow run — Workflow `agent()` spawns (the event carries `workflow`) and Agent calls
+  their agents make — but not the main conversation's own agents. The hook cannot tell an Agent
+  call inside a Workflow from one any other agent makes (both carry only `parentAgentId`), so the
+  mod routes a tag on both only when it is exactly the variable's value, and the description says
+  so. Claude Code's own check (`pr()` in 2.1.335) refuses a model managed `deniedModels` matches or
+  `availableModels` does not admit, and the resolver then picks another model. The mod reads the
+  merged settings and each source (`$.settings.read`, `{ source: "policy" }` included) and refuses a
+  tag, or a new agent's clodex model, when a read fails, when any source reports `deniedModels`
+  (Claude Code keeps it only from managed policy) or a non-empty `modelOverrides`, or when any
+  `availableModels` does not hold the exact id the hook sets; it lists only admitted models in the
+  description. `modelOverrides` reaches `pr()` through its entitlement check: a model that
+  `modelOverrides` maps a Claude model the account is not entitled to onto is refused like that
+  model (`EJ()`/`D0()`), which a mod cannot predict without the account's entitlements. The rules are literal,
+  never a copy of Claude Code's prefix, case and decoration matching. Not handled: a runtime
+  fallback model (`--fallback-model`/`fallbackModel`) can still move an agent after repeated
+  overload or 404 errors, and managed settings that failed to load make Claude Code refuse every
+  model and run agents on their parent's (`pW()`), which a mod cannot see.
+- **A resumed agent.** Claude Code hands the hook the model the agent was started on. After the
+  hook, 2.1.334 and 2.1.335 first drop that model, silently, when Claude Code reads it as a retired
+  Claude model (`!S1(en(model))` in 2.1.335, `!AD(nn(model))` in 2.1.334; 2.1.323 and 2.1.325 keep
+  it), and the agent resumes on its parent's model. That reading canonicalises by substring, so
+  `clodex:requesty:anthropic/claude-sonnet-4-5` or an alias `my-claude-3-opus` is dropped; maps `4.1`
+  to `4-1`; puts `claude-` in front of a bare name on a session that talks to Anthropic directly (proxy
+  mode), so `sonnet-4-5` is dropped; and reverse-maps through `modelOverrides`. The retired list
+  changes with each release, so the mod reads the shape (`resumeDropsModel`, `tag.ts`): it refuses
+  to resume an agent on a clodex route whose key holds `claude` in any case, or that `claude-` in
+  front makes a stock Claude id, saying to start a new agent. A new agent on such a route still
+  routes, with a toast saying it cannot be resumed. A model Claude Code keeps goes through the
+  resolver again, so every rule above applies to a resume of an agent on a clodex route: the force
+  switch and the settings exactly as for a tag, and the Workflow model whenever it is set, because a
+  resume event does not say whether the agent was started inside a Workflow run (stricter than
+  2.1.335 needs: its resume never applies the Workflow model). A refused resume says which setting
+  refused it and that the agent was not resumed. The version-proof alternative, not built: the
+  gateway remembers the route each `x-claude-code-agent-id` was first served on and refuses that agent
+  on any other. A tag in the resumed agent's message is read through `deliveredMessage`
+  (`tag.ts`): another agent's SendMessage reaches the hook as `<agent-message from="…">`.
+- **Names Claude Code reads as its own** (`resolverMeaning`, `tag.ts`). Set as an agent's model,
+  `inherit` runs it on its parent's model, `sonnet`, `opus`, `haiku`, `fable`, `best` and `opusplan`
+  (with `[1m]`) on a Claude model, and four retired Opus 4 ids on the current Opus (`hQn()`/`LH()`,
+  the same lists in 2.1.323 – 2.1.335). The standalone endpoint serves a custom provider's model ids
+  verbatim, so it can serve a key by such a name. The mod refuses a tag for one, naming another key
+  of the same route (the canonical `clodex:<provider>:<model>` id, which that catalog also
+  serves), never advertises or suggests one, and `tool.call` never turns one into a tag. The catalog
+  keeps serving them: non-Claude-Code clients send the bare id as it is.
+- **The window seed.** `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is clodex's only while `CLODEX_MOD_SEED`
+  equals it; the launcher claims the variable only while it is unset, in any spelling on Windows
+  (as `claimGatewayHintHeaders`), or when the launch itself wrote it for its launch model
+  (`buildChildEnv`), and the mod's `session.start`/`PostModelSwitch` hooks move both to the main
+  model's window. A caller's own value, even one equal to the seed, is never marked, so neither the
+  mod nor a nested launch's scrub touches it. Subagents compact at the
+  session's value.
+- **Launch-time patch check** (`runLaunchPatchCheck`): silent when the mod is loaded; when the
+  binary is patched, silent if current and one notice if made for an older configuration, telling
+  the user to restore it. A bare `clodex patch --restore` restores the patch target
+  (`TWEAKCC_CC_INSTALLATION_PATH`, then `~/.local/bin/claude`, then PATH), which `CLODEX_CLAUDE_PATH`
+  can make a different file from the launched one, so the notice prefixes
+  `TWEAKCC_CC_INSTALLATION_PATH=<quoted launched path>` when they differ (PowerShell syntax on
+  Windows; `restoreCommandFor`). The launched binary's version decides everything: at 2.1.324 or
+  later, or unknown, a planned mod that could not be set up (not materialised, or `no-mod`) has its
+  own warning and the check adds nothing; with the mod switched off it says how to switch it back on
+  (`claudeModSwitchedOffAdvice`). Below the floor, as before, except that a patch target at 2.1.324
+  or later is never offered the patch and nothing is said about it. The launched binary's version is
+  read once, by the plan; the check reuses it when the launched binary is the patch target, and
+  reads nothing at all with stdout reserved for an agent. The `clodex-claude` VS Code fallback
+  notice follows the same rule (`wrapperFallbackAdvice`).
+- **`clodex patch` on versions the mod covers** (`src/patch-deprecation.ts`). On an AOT build
+  (`isAotCompiledClaudeBinary`, the same predicate as the launch check) it explains that there is
+  nothing to patch and exits 0, after target resolution and the `--restore` dispatch and before the
+  local-patch preference, the lock, any backup or the manifest. After a patch, or the "already
+  patched" no-op, on 2.1.324 or later it warns that the mod covers this version and leaves a patched
+  binary out, and that `clodex patch` is deprecated. Every line follows the mod switch, so none says
+  the mod loads when it is off.
+- **Wrapper notices.** A server that answers but published no bridge file (it predates the mod)
+  gets one stderr line on a chat launch. The VS Code fallback notice, which below 2.1.324 says to
+  re-run `clodex patch`, is not shown when the mod is loaded, again only once it is materialised,
+  nor when the mod was wanted but could not be set up (that launch's setup-failure warning is the
+  only line).
+- **The Bash env file** (`src/bash-env-file.ts`, `claude-mod/env.sh`). A proxy-mode launch that
+  carries the mod — from `clodex claude --proxy` or the wrapper with a proxy server — sets
+  `CLAUDE_ENV_FILE` to `env.sh` in the materialised mod folder, which Claude Code sources before
+  each Bash-tool command. It replaces PATCH 10 for the Bash tool only: hooks, MCP and LSP servers
+  and the status line still get the launch's environment. A nested plain `claude` started from
+  Bash is therefore stock: the user's proxy, no mod.
+  - **The file holds no values.** Claude Code copies the env file's text into every Bash `-c`
+    argument (2.1.335 `darwin-arm64.js:16746`), which any local user can read in `ps`, and the
+    user's original proxy URL can carry credentials. The script is the same text for every launch
+    and part of the mod build; what a launch changed travels in Claude Code's environment as
+    `CLODEX_BASH_SET_<NAME>` (the value clodex launched with) and `CLODEX_BASH_WAS_<NAME>` (the one
+    it replaced), each present only when that value is set. The script reverts each name it lists
+    compare-before-revert, then unsets the pair: the network values the contract records, then
+    `CLAUDE_CODE_PLUGIN_DIRS`, `CLODEX_MOD_ID`, `CLODEX_MOD_DATA` and `CLAUDE_ENV_FILE` itself as
+    they were before the mod. A value a settings layer changed stays.
+    The window and its seed go only while they agree, the hint-header opt-in only while it is
+    clodex's; `CLODEX_MOD_SEED`, `CLODEX_MOD_LOADED` and the contract always go. A name the script
+    does not list is never passed (`BASH_RESTORED_VARIABLES`, tested against the script).
+  - **Tracing is off while the script works.** With `set -x` already on, every shell (`sh`,
+    `bash`, `zsh`, `dash`) would print `+ export HTTPS_PROXY=<the user's URL, credentials and all>`
+    to the Bash tool's output. The script records `$-`, runs `set +xv`, and turns the caller's `x`
+    and `v` back on before it chains the caller's file. That keeps clodex's values out of stderr,
+    not everything: with `set -x` on, the shell still prints the caller's env-file path as it
+    sources it (`+ . /path/to/theirs.sh`), and the caller's file runs with their tracing restored.
+  - A caller's own `CLAUDE_ENV_FILE` is sourced **last**, at its absolute path, saved from
+    `CLODEX_BASH_WAS_CLAUDE_ENV_FILE` before the reverts: it runs on the environment it would have
+    seen without clodex, its values win, and a `set -x` in it cannot trace the reverts. Every
+    launch, in either mode, releases what an earlier launch passed down outside Bash (a hook, an
+    MCP server, a background session's wrapper): it drops every `CLODEX_BASH_*` variable and puts
+    an inherited clodex script — the value its `CLODEX_BASH_SET_CLAUDE_ENV_FILE` names, or any
+    `env.sh` in a clodex mod folder — back to the caller's file behind it, or removes it
+    (`releaseInheritedBashEnv`). A clodex script is never chained.
+  - The file lives and dies with the mod folder: published with it, verified with it, swept with it.
+    A launch that loads the mod has it. It is as trusted as the mod's hooks in the same folder.
+  - **Not on Windows, nor where the PowerShell tool is on.** Claude Code also parses the env file
+    as plain `NAME=value` lines for its PowerShell tool (2.1.335 `win32-x64.js:12550`, `r7l`; the
+    same in 2.1.325); one line that is not, and every variable the user's hooks export is dropped
+    for PowerShell commands. On Windows that tool is on when `CLAUDE_CODE_USE_POWERSHELL_TOOL` is
+    truthy, when Git Bash is missing, under the sandbox's MXC backend, or by a server-side flag
+    (`tengu_cobalt_ridge`) clodex cannot see (`win32-x64.js:9354`, `KI`), so a Windows launch gets
+    no file and its Bash commands keep clodex's network values, as hooks and MCP servers do.
+    Elsewhere the tool is on only when the variable is truthy (`1`, `true`, `yes`, `on`, any case,
+    trimmed), and such a launch gets none either.
+  - **Limitation: a settings-level `CLAUDE_ENV_FILE` wins, from either launcher.** Claude Code
+    applies the `env` blocks of its settings sources to `process.env` after launch (2.1.335
+    `darwin-arm64.js:6126`) and before it reads `CLAUDE_ENV_FILE` (`:12586`), so a settings
+    `env.CLAUDE_ENV_FILE` replaces the script: that session's Bash commands keep clodex's proxy,
+    CA and mod variables, as hooks and MCP servers already do, and clodex does not warn. A settings
+    `env.CLAUDE_CODE_USE_POWERSHELL_TOOL` instead turns the PowerShell tool on after clodex decided:
+    Bash still sources the script and restores, but the PowerShell assignment parser (`r7l`)
+    rejects the script and discards the hook exports it would have read. The
+    fix is the user's: remove the setting, or chain their file through the `CLAUDE_ENV_FILE`
+    environment variable instead, which the script sources last. clodex deliberately does not
+    reproduce Claude Code's settings resolution to detect this — the VS Code wrapper included. An
+    earlier draft did, and each review round found another source it missed (a FIFO at a settings
+    path blocked the launch forever; a user-settings `env.CLAUDE_CONFIG_DIR` moves Claude Code to
+    a second settings folder).
+  - **Not every Bash call.** Claude Code skips the env file's text for a Bash call it runs with
+    credential variables scrubbed (`scrubCredentialEnv`, `darwin-arm64.js:16746`). In 2.1.335 two
+    things set it for Bash: the remote-tools serving profile, which runs commands served to a remote
+    session "without credential variables" (`:27722`), and the remote-tools dispatcher, which
+    forces `scrubCredentialEnv` (with a required sandbox) on calls whose policy stance is unattended
+    `own_record` (`:27860`). Those calls keep the launch's environment.
+  - Endpoint launches get none: their Bash children keep `ANTHROPIC_BASE_URL`, so a nested `claude`
+    is still bridged to the gateway and keeps the mod.
 
 ## Server discovery and the `clodex-claude` wrapper
 
@@ -62,7 +453,8 @@ branches are asymmetric:
   `ANTHROPIC_BASE_URL`, sets `NODE_EXTRA_CA_CERTS` when the record carries a CA path, and removes
   the Anthropic proxy bypass.
 - **endpoint-mode server** — deletes the proxy variables and sets `ANTHROPIC_BASE_URL` to
-  `http://127.0.0.1:<port>/anthropic` plus the local gateway API key.
+  `http://127.0.0.1:<port>/anthropic` plus the local gateway API key, and
+  `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1` unless the user set it (below).
 - **no live server** — an untouched env: **a down server must never break launching claude.**
 
 Env computation is the pure `computeWrapperEnv`.
@@ -123,15 +515,30 @@ the extension removes that marker from the chat environment but helper commands 
 the extension host. The chat remains eligible for substitution while helpers keep the handed-in
 binary; neither path selects an unverified executable.
 
+**Substitution stops where the mod covers the extension's binary** (`modReplacesPatchedCopy`,
+`src/wrapper-substitution-gate.ts`). The wrapper first prepares the launch of the handed-in binary
+as it is, and runs it instead of the patched copy only when that prepared launch loads the mod,
+gives Bash the env file as a regular file, knows the binary's version, and names this proxy server's
+bridge file, which the mod's own reader (`parseBridgeText`, through `readBridgeFile`) accepts with
+this server's port and pid. Then the selector (and its full hash) never runs. Otherwise — a server
+from before the mod, a bridge without `lookup`, an unknown version, below the floor, the switch off,
+a mod that could not be written, a script missing from it, Windows, the PowerShell tool on in the
+launch environment — the launch is prepared again for the selector's choice, and substitution and
+its notice are as above, so a VS Code session never has neither PATCH 10 nor the env file. The gate
+checks only what clodex controls: Claude Code settings that set `CLAUDE_ENV_FILE` or
+`CLAUDE_CODE_USE_POWERSHELL_TOOL` are the limitation above, the same here as from `clodex claude`.
+
 This substitution does not apply to endpoint mode, no-server launches, `--check`, direct terminal
 use, or ordinary/background `CLAUDE_CODE_PROCESS_WRAPPER` children. Tool, hook, and agent
 children carry child-session markers; background pty wrappers instead lose the `claude-vscode`
 entrypoint. Both shapes therefore keep their handed-in executable. The extension and installed CLI
 update independently: while their source artifacts differ, the wrapper deliberately launches the
 extension's bundled copy and the picker may omit clodex entries. After either channel updates,
-align the builds and re-run `clodex patch`; re-run it after favorites or patch configuration changes
-as well. Equal version labels are not enough because supported same-version distributions have
-shipped different bytes.
+below Claude Code 2.1.324, align the builds and re-run `clodex patch`; re-run it after favorites or
+patch configuration changes as well. From 2.1.324 the wrapper loads the mod into the handed-in
+binary instead, and its fallback notice never advises the patch (`wrapperFallbackAdvice`). Equal
+version labels are not enough because supported same-version distributions have shipped different
+bytes.
 
 The wrapper stays silent about that drift beyond its one output-channel line, by design: it runs on
 every spawn and must stay fast and fail-open. The loud warning lives in the two user-run commands
@@ -159,10 +566,65 @@ role,
 claude's pid stops matching its group id, and the signal dies as ESRCH inside a silent catch —
 background sessions freeze at their startup size. Interactive sessions hide this entirely, because
 there the kernel delivers SIGWINCH through the controlling terminal. `execve` is POSIX-only and
-needs Node 22.15, so Windows and older 22.x keep a spawn fallback (on Windows with a shell only for
-`.cmd`/`.bat` launchers — `wrapperSpawnShell`); it **aborts the process on
+needs Node 22.15, so Windows and older 22.x keep a spawn fallback (on Windows without a shell for
+a native `.exe` or npm's plain `claude.cmd` forwarder, see below); it **aborts the process on
 syscall failure instead of throwing**, which is why the binary is re-checked immediately before the
 call rather than relied on to fall back. Any shell launcher in front of the wrapper must `exec` too.
+
+### Spawning Claude Code on Windows
+
+`planClaudeSpawn` (`src/claude-spawn.ts`) decides the spawn for both `launchClaude` and the
+wrapper's fallback. **The arguments clodex hands to Claude Code must not cross a `cmd.exe` command
+line**: with `shell: true` Node joins the file and arguments with spaces and hands the line to
+`cmd.exe /d /s /c` unquoted, so a path with a space is split — the program's own path included,
+so an npm install under a profile with a space should not start at all (inferred from Node's code
+and cmd.exe's `/s` rule; the control case in `tests/claude-launch.windows.test.ts` logs what
+actually happens) — JSON and quoted arguments lose their quotes, an empty argument vanishes and
+`%VAR%` is expanded. This covers the hop from clodex to Claude Code only; whatever launched clodex
+(npm's own `clodex.cmd` shim, a terminal) parsed its command line before clodex saw it. On
+Windows:
+
+- a native `.exe` target is spawned as given, `shell: false`, argv array;
+- a `.cmd` whose text is exactly cmd-shim's for a native bin (`CMD_SHIM_FORWARDER`: the
+  eight-line preamble and one `"%dp0%\…\x.exe" %*` line, byte for byte apart from line endings
+  and the spaces before `%*`) yields the `.exe` it names, read with the patcher's cmd-shim reader
+  (`readNpmShim`, `src/npm-shim.ts`), which is then spawned the same way. Nothing is trimmed —
+  cmd.exe keeps a trailing space in `SET dp0=%~dp0 ` — and the reader alone is not enough: it
+  finds a forwarding line anywhere in a file, which is right for naming the program to patch but
+  would skip a hand-written `.cmd` that sets variables, exits or calls something around that line.
+  No path is canonicalized: cmd.exe's `%~dp0` is the directory the launcher was invoked from, and
+  the named `.exe` is started by that name even when it links to a differently named file;
+- anything else keeps the caller's old spawn: a hand-written `.cmd`, the legacy `cli.js` bin
+  (whose launcher picks its own Node), npm's `.ps1`/extensionless shims, a launcher naming a
+  missing file. `launchClaude` uses a shell for everything there, the wrapper only for
+  `.cmd`/`.bat` (`wrapperSpawnShell`, since Node refuses to spawn those without one).
+
+Off Windows the target is spawned as given with no shell, as before. Consequences of the child now
+being Claude Code rather than `cmd.exe`:
+
+- **Ctrl+C is not forwarded on Windows** (`forwardsInterruptToChild`), in either caller. With
+  processed console input a Ctrl+C reaches every process attached to the console, the child
+  included, and libuv implements `kill('SIGINT')` there as `TerminateProcess`, which can kill
+  Claude Code before its own handler runs. A no-op listener is installed before the spawn and
+  removed when the child ends (`on`, not `once`), so no Ctrl+C takes the Node default exit under a
+  running child. Claude Code's interactive TUI turns processed input off and reads Ctrl+C as a
+  keystroke, so this matters for `-p` and startup. It applies to the shell fallback too: cmd.exe
+  now gets the Ctrl+C itself (and may ask "Terminate batch job?") instead of being killed while
+  Claude Code ran on unparented. Off Windows the first Ctrl+C is forwarded, as before.
+- **Spawn failures are reported by clodex.** Node throws synchronously from `spawn()` for most
+  codes — `EFTYPE` for a non-program named `claude.exe` such as npm's text placeholder, `EINVAL`
+  for a `.cmd` without a shell — and emits `'error'` only for `EACCES`, `EAGAIN`, `EMFILE`,
+  `ENFILE` and `ENOENT`. A shell that started printed its own diagnostic for the target; a direct
+  spawn does not. `launchClaude` finds the binary and plans the spawn before it mutes the
+  terminal, then routes both failure forms through the same cleanup as a child exit: it queues
+  `clodex: could not start Claude Code (<file>): <error>`, restores the terminal and listeners and
+  returns 1. The wrapper prints its `failed to launch` line and exits 127.
+
+`getClaudeVersionForBinary` still runs `--version` through a quoted shell string on Windows (a
+`.js` entry runs under `process.execPath` instead); it passes no caller arguments.
+`tests/claude-spawn.test.ts` drives both call sites with `process.platform` reporting `win32` and
+`spawn` intercepted; `tests/claude-launch.windows.test.ts` runs the built CLI and wrapper against
+a compiled fake `claude.exe` on the `windows-launcher` job.
 
 **Keep the wrapper tiny and its imports minimal** — it runs for every spawned agent process. Setup
 doc: `docs/background-agents.md` (shipped via the `docs` entry in package.json `files`).
@@ -216,10 +678,9 @@ Framework `csc.exe` compiles the shipped source, then spawns the `.exe` the way 
 with spaces, quotes, JSON, `""`, `%PATH%`, `&|<>^` and non-ASCII arrive at the probe unchanged
 through node and the wrapper, stdin/stdout/exit code pass through, killing the launcher takes node,
 the probe and its grandchild down, and a stale baked wrapper path exits 127 with the re-run hint.
-That job is also what proves the inner boundary: `wrapperSpawnShell` (`src/wrapper-env.ts`) makes
-the wrapper's Windows spawn fallback use a shell only for `.cmd`/`.bat` launchers (Node refuses to
-spawn those without one); a native `.exe` is spawned directly, and the JSON/`%PATH%` assertions
-only hold on that direct path. Off Windows the file is skipped at collection. The C# source can
+That job is also what proves the inner boundary: the wrapper's Windows spawn fallback starts a
+native `.exe` directly (`planClaudeSpawn`, above), and the JSON/`%PATH%` assertions only hold on
+that direct path. Off Windows the file is skipped at collection. The C# source can
 also be compile-checked and its command-line splitting executed on macOS/Linux with the .NET SDK
 (`LangVersion=5`).
 
@@ -255,6 +716,24 @@ suite records the NTFS facts listed above and prints the SHA-256 time for a 200 
   `/zen/go/v1/usage` payload, so a live Claude Code run shows a chosen Go percentage. Server-local
   and server-only: it is never forwarded upstream, and it is the only way to stage a high Go reading
   without a real allowance (`src/opencode-go-usage.ts`).
+- **`CLAUDE_CODE_GATEWAY_HINT_HEADERS=1` goes to every child pointed at a clodex endpoint gateway**
+  — `buildChildEnv` with a gateway port, and the wrapper's endpoint-mode branch — and nowhere else
+  (`GATEWAY_HINT_HEADERS_ENV`, `src/wrapper-env.ts`). It makes Claude Code send its gateway hint
+  headers to a custom base URL; clodex needs one of them, `x-claude-code-compaction`, to send
+  compaction requests with tool calls disabled (`translation.md`). The headers stay on this machine:
+  neither gateway forwards inbound headers to a provider. A direct third-party base URL
+  (`buildChildEnv` without a port) does not get it, because that provider would receive the headers.
+  Proxy mode does not either: Claude Code sends them to Anthropic's own base URL by default.
+  **clodex owns only a value it set.** A user's own value, `0` included, is never touched, even
+  toward a clodex gateway. When clodex sets it, it also sets `CLAUDE_CODE_CLODEX_GATEWAY_HINT_HEADERS`
+  to the same value (`GATEWAY_HINT_HEADERS_OWNER_ENV`), and every launch path — `buildChildEnv`,
+  `buildHttpProxyChildEnv` and both wrapper branches with a live server — first undoes an inherited
+  value that still matches its marker (`releaseGatewayHintHeaders`, compare-before-revert like the
+  network contract). So an endpoint launch's Claude Code that runs clodex again toward proxy mode or
+  a third-party URL does not pass the opt-in on. A plain `claude` started from inside an endpoint
+  session (the Bash tool, say) still inherits it, along with `ANTHROPIC_BASE_URL`; no clodex code
+  runs there. A `0` in a Claude Code settings file beats the process env (measured on 2.1.286 and
+  2.1.340), and compaction then falls back to the prompt-text rule.
 - `CLODEX_UPSTREAM_IDLE_TIMEOUT_MS` and `CLODEX_UPSTREAM_TOTAL_TIMEOUT_MS` are resolved by the
   process serving provider requests. `clodex claude` owns that server in-process. With a standalone
   `clodex server`, restart that server with the variables set; putting them only on a

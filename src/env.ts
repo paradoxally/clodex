@@ -40,7 +40,11 @@ import {
   withRegistryWriteLock,
 } from './registry/lock.js';
 import type { ConflictInfo } from './types.js';
-import { removeAnthropicProxyBypass } from './wrapper-env.js';
+import {
+  claimGatewayHintHeaders,
+  releaseGatewayHintHeaders,
+  removeAnthropicProxyBypass,
+} from './wrapper-env.js';
 import { networkEnvBaseline, recordNetworkEnvMutation } from './network-env.js';
 
 export function detectConflicts(): ConflictInfo[] {
@@ -162,8 +166,9 @@ export function buildChildEnv(
   proxyPort?: number,
   contextWindow?: number,
   enableGatewayDiscovery?: boolean,
+  baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
   for (const name of CONFLICTING_ENV_VARS) {
     delete env[name];
   }
@@ -184,6 +189,10 @@ export function buildChildEnv(
   if (enableGatewayDiscovery) {
     env['CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY'] = '1';
   }
+  // Only for clodex's own gateway; a direct third-party base URL would receive the headers itself,
+  // so a value an outer clodex launch set is removed there.
+  releaseGatewayHintHeaders(env);
+  if (proxyPort) claimGatewayHintHeaders(env);
   applyClaudeCodeThirdPartyCompat(env);
   return env;
 }
@@ -211,6 +220,7 @@ export function buildHttpProxyChildEnv(
   env['http_proxy'] = proxyUrl;
   env['NODE_EXTRA_CA_CERTS'] = caCertPath;
   removeAnthropicProxyBypass(env);
+  releaseGatewayHintHeaders(env);
   recordNetworkEnvMutation(baseline, env);
   return env;
 }

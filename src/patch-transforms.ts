@@ -27,6 +27,19 @@ import {
   CHILD_NETWORK_ENV_VARS,
   NETWORK_ENV_CONTRACT_VAR,
 } from './network-env.js';
+import {
+  projectNativeEffort,
+  type PatchScriptModelConfig,
+  type PatchScriptModelEntry,
+} from './native-effort.js';
+
+// Re-exported so the patcher's callers keep importing from here.
+export {
+  projectNativeEffort,
+  type PatchScriptEffort,
+  type PatchScriptModelConfig,
+  type PatchScriptModelEntry,
+} from './native-effort.js';
 
 /**
  * Version of the transform set below — NOT of the patch-state manifest, whose
@@ -276,44 +289,6 @@ export const PATCH_TRANSFORMS_VERSION = 25;
  * appears; a hook's real length is not recoverable from this measurement.
  */
 export const HOOK_BANNER_DELAY_MS = 500;
-
-export interface PatchScriptModelEntry {
-  alias?: string;
-  /** Further saved aliases of the same model; each resolves exactly like `alias`. */
-  moreAliases?: string[];
-  context?: number;
-  /** Full human label, model and provider, e.g. `GPT-5.6 Sol (OpenAI (ChatGPT))`. */
-  display?: string;
-  /** The model's own name, e.g. `GPT-5.6 Sol` — the /model picker row title. */
-  name?: string;
-  /** The provider's display name, e.g. `OpenAI (ChatGPT)`. */
-  provider?: string;
-  /** Provider reasoning levels projected onto Claude Code's native effort ladder. */
-  effort?: PatchScriptEffort;
-}
-
-export interface PatchScriptEffort {
-  levels: string[];
-  defaultLevel: string;
-}
-
-/** Real model id (e.g. `clodex:openai-oauth:gpt-5.6-sol`) → alias/context. */
-export type PatchScriptModelConfig = Record<string, PatchScriptModelEntry>;
-
-const NATIVE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-const BASE_EFFORT_LEVELS = ['low', 'medium', 'high'] as const;
-
-export function projectNativeEffort(
-  effort: PatchScriptEffort | undefined,
-): PatchScriptEffort | undefined {
-  if (!effort || !Array.isArray(effort.levels) || typeof effort.defaultLevel !== 'string') return undefined;
-  const declared = new Set(effort.levels);
-  const levels = NATIVE_EFFORT_LEVELS.filter(level => declared.has(level));
-  if (!BASE_EFFORT_LEVELS.every(level => declared.has(level))) return undefined;
-  if (!levels.some(level => level === effort.defaultLevel)) return undefined;
-  // The native client defaults custom identities to high; preserve that contract.
-  return { levels, defaultLevel: 'high' };
-}
 
 /**
  * The `{value,label,description}` literal PATCH 5 injects for one alias. The built-in postcondition

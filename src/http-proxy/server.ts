@@ -6,13 +6,21 @@ import { PassThrough, type Duplex } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { URL } from 'node:url';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
-import type { ProxyHandle, ProxyRoute } from '../proxy.js';
+import type { ProxyHandle, ProxyModelAlias, ProxyRoute } from '../proxy.js';
 import { startProxyCatalog } from '../proxy.js';
 import { decodeRequestBody } from '../http-utils.js';
 import { ensureHttpProxyCertificates } from './ca.js';
 import { normalizeRouteLookupId } from '../context-model-id.js';
 import { listenTcpServer } from '../listener-ready.js';
-import { routeUnavailableMessage } from '../route-unavailable.js';
+import {
+  routeIdentityKey,
+  routeUnavailableRefusal,
+  tagBackstopRefusal,
+  unservedModelMessage,
+  type RouteIdentity,
+} from '../model-refusals.js';
+import { passesWithoutRoute } from '../../claude-mod/hooks/tag.js';
+import { publishGatewayBridge, withBridgeRefusals } from '../gateway-bridge.js';
 import { emitParentNotice } from '../parent-notice.js';
 import {
   carriesWebSearchTool,
@@ -47,6 +55,13 @@ import {
   type RoutedUsageSource,
 } from '../opencode-go-session.js';
 import { isOpenAiOAuthRoute, oauthServiceTier } from '../sdk-adapter.js';
+import {
+  CLAUDE_CODE_COMPACTION_HEADER,
+  CLAUDE_CODE_FIRST_PARTY_COMPACTION_HEADER,
+  CLAUDE_CODE_REQUEST_CLASS_HEADER,
+  claudeCodeCompactionHeaderKind,
+  claudeCodeRequestClass,
+} from '../claude-code-compact-prompt.js';
 import {
   getLatestMessagePreview,
   getProxyDebugLogPath,
@@ -111,6 +126,14 @@ const OUTAGE_HOLD_CODES = new Set([
  * -- exactly the unactionable error this path exists to stop producing. Fall
  * back to whatever does identify it.
  */
+function sendInvalidRequest(res: http.ServerResponse, message: string): void {
+  res.writeHead(400, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({
+    type: 'error',
+    error: { type: 'invalid_request_error', message },
+  }));
+}
+
 export function upstreamUnreachableDetail(err: Error): string {
   return err.message || (err as NodeJS.ErrnoException).code || err.name || 'connection failed';
 }
@@ -962,6 +985,16 @@ function forwardToAdapter(
       resolve();
     };
 
+    // Claude Code's own marks on a compaction request, and the request class that says its hint
+    // headers are on; the adapter sends a compaction with tool calls disabled. Only a value Claude
+    // Code sends is passed on.
+    const compactionHints: Record<string, string> = {};
+    for (const name of [CLAUDE_CODE_COMPACTION_HEADER, CLAUDE_CODE_FIRST_PARTY_COMPACTION_HEADER] as const) {
+      const kind = claudeCodeCompactionHeaderKind(req.headers, name);
+      if (kind !== undefined) compactionHints[name] = kind;
+    }
+    const requestClass = claudeCodeRequestClass(req.headers);
+    if (requestClass !== undefined) compactionHints[CLAUDE_CODE_REQUEST_CLASS_HEADER] = requestClass;
     upstream = adapterRequest({
       hostname: '127.0.0.1',
       port: adapter.port,
@@ -987,6 +1020,7 @@ function forwardToAdapter(
         ...(typeof req.headers['x-claude-code-parent-agent-id'] === 'string'
           ? { 'x-claude-code-parent-agent-id': req.headers['x-claude-code-parent-agent-id'] }
           : {}),
+        ...compactionHints,
         ...(lifecycle ? { 'x-relay-request-id': lifecycle.requestId } : {}),
         ...(forwardBetas && beta !== undefined
           ? { 'anthropic-beta': Array.isArray(beta) ? beta.join(',') : beta }
@@ -1213,6 +1247,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
   const certificates = ensureHttpProxyCertificates();
   const routesById = new Map<string, ProxyRoute>();
   const reservedModelIds = new Set<string>();
+  const aliasPrograms = new Map<string, NonNullable<ProxyModelAlias['accessPrograms']>>();
   for (const route of options.routes) {
     routesById.set(normalizeRouteLookupId(route.aliasId), route);
   }
@@ -1226,7 +1261,15 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
     const route = routesById.get(normalizeRouteLookupId(alias.routeId));
     if (!route) continue;
     routesById.set(aliasId, route);
+    if (alias.accessPrograms) aliasPrograms.set(aliasId, alias.accessPrograms);
   }
+  // The tag backstop compares a follow-up's tag by this lookup. The adapter gives a Daybreak alias
+  // its program, so it is a different route from its plain target.
+  const routeIdentity: RouteIdentity = id => {
+    const key = normalizeRouteLookupId(id);
+    const route = routesById.get(key);
+    return route && routeIdentityKey(route.aliasId, aliasPrograms.get(key));
+  };
   for (const modelId of options.reservedModelIds ?? []) {
     reservedModelIds.add(normalizeRouteLookupId(modelId));
   }
@@ -1244,6 +1287,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       options.debugLogPath,
       options.webSocketDiagnosticsLogPath,
       options.modelAliases,
+      { publishBridge: false },
     );
   }
   const adapterAgent = adapter ? new http.Agent({ keepAlive: true }) : undefined;
@@ -1379,8 +1423,16 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         || reservedModelIds.has(normalizeRouteLookupId(requestedModel))
       );
 
+      // An agent whose prompt still opens with a model tag was routed by nothing. Refused before
+      // the passthrough/translated split, so it reaches neither Anthropic nor a provider.
+      const backstop = parsed ? tagBackstopRefusal(parsed, messagesEndpoint, req.headers, routeIdentity) : undefined;
+      if (backstop) {
+        sendInvalidRequest(res, backstop);
+        return;
+      }
+
       if (unresolvedRoutedModel) {
-        const message = routeUnavailableMessage(requestedModel);
+        const message = routeUnavailableRefusal(requestedModel, undefined, messagesEndpoint, req.headers);
         if (messagesEndpoint === 'messages' && options.inferenceLogPath) {
           writeInferenceRouteUnavailableLog(options.inferenceLogPath, {
             requestId,
@@ -1388,11 +1440,20 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
             statusCode: 400,
           });
         }
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          type: 'error',
-          error: { type: 'invalid_request_error', message },
-        }));
+        sendInvalidRequest(res, message);
+        return;
+      }
+
+      // Anthropic is authoritative for every `claude-` id: it answers, or refuses a removed
+      // `claude-…` alias with its own 404, never with another model, and a new Anthropic family
+      // keeps working. Any other id no route serves is clodex's to refuse, and is not forwarded.
+      if (
+        !route
+        && requestedModel !== undefined
+        // The same key the route lookup uses.
+        && !passesWithoutRoute('proxy', normalizeRouteLookupId(requestedModel))
+      ) {
+        sendInvalidRequest(res, unservedModelMessage(requestedModel, messagesEndpoint, req.headers));
         return;
       }
 
@@ -1757,6 +1818,13 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
   // Without this the passthrough falls back to https.globalAgent, whose pool is
   // shared with every other https client in the process and outlives close().
   anthropicAgent ??= createPassthroughAgent();
+  // The routes are the adapter's: it is what serves or refuses every id the MITM routes to it. A
+  // saved name the MITM refuses itself, before the adapter (an alias whose target is not a
+  // favourite, a saved spelling), is listed as refused.
+  const bridge = publishGatewayBridge('proxy', address.port, 'route-id', withBridgeRefusals(
+    adapter?.bridgeRoutes ?? new Map(),
+    new Map([...reservedModelIds].filter(id => !routesById.has(id)).map(id => [id, undefined] as const)),
+  ));
 
   return {
     host: options.host ?? '127.0.0.1',
@@ -1777,6 +1845,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       connectTunnelAgents.clear();
       anthropicAgent?.destroy();
       adapter?.close();
+      bridge?.remove();
     },
   };
 }

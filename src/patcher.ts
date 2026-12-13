@@ -20,7 +20,6 @@
 
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
   copyFileSync,
   existsSync,
   mkdtempSync,
@@ -47,14 +46,6 @@ import {
 } from './patch-manifest.js';
 import { loadPreferences, savePreferences } from './config.js';
 import {
-  contextLimitsFrom,
-  readContextStop,
-  resolveContextStop,
-  selectContextStop,
-  type ContextStop,
-} from './context-modes.js';
-import { lookupKnownContextWindow } from './context-window.js';
-import {
   applyLocalPatches,
   inspectLocalPatchSource,
   type LocalPatchSource,
@@ -65,11 +56,8 @@ import {
   captureBuiltInPatchProofs,
   type BuiltInPatchProof,
 } from './built-in-patch-proofs.js';
-import { loadRegistry, loadRegistryStrict } from './registry/io.js';
-import { projectProviderCachedModels } from './registry/materialize.js';
-import { isRetainedOpenCodeGoProvider } from './registry/resolve-template.js';
-import { findModelsDevModel, getUserModelsDevCachePath } from './registry/models-dev.js';
-import type { ProviderRegistry } from './registry/types.js';
+import { loadRegistryStrict } from './registry/io.js';
+import { getUserModelsDevCachePath } from './registry/models-dev.js';
 import { findClaudeBinary, getClaudeVersionForBinary } from './launch.js';
 import { claudeExtensionDriftWarnings } from './editor-extension-version.js';
 import { resolveThroughNpmShims } from './npm-shim.js';
@@ -106,27 +94,33 @@ import {
   readInstallProvenance,
   recordBackupProvenance,
   sha256File,
+  afterReinstall,
   tweakccMirrorBackupPath,
   type PristineFacts,
   type PristinePlan,
   type ResolvedPristinePlan,
 } from './patch-backup.js';
 import type { Installation } from 'tweakcc';
-import { httpProxyDisplayName, httpProxyModelId } from './http-proxy/routes.js';
-import { formatModelLabel } from './ui.js';
-import { stripOneMContextSuffix } from './context-model-id.js';
-import { getPatchReasoningCapabilities } from './provider-factory.js';
 import {
   describeModelAliasRejection,
-  normalizeModelAliases,
   type ModelAliasRejection,
-  type StoredModelAlias,
 } from './model-aliases.js';
+import { buildDesiredPatchConfig, type DesiredPatchConfig } from './claude-identities.js';
+import { publishFileByRename } from './publish-file.js';
+import { classifyBunJavaScript } from './bun-aot.js';
+import { readBunJavaScriptModuleLengths } from './bun-module-table.js';
+import {
+  claudeModSwitchedOffAdvice,
+  isQueryOnlyLaunch,
+  reachesClaudeModFloor,
+  readClaudeModSwitch,
+  type ClaudeModPlan,
+} from './claude-mod-inject.js';
+import { reportAotPatchTarget, warnPatchDeprecatedForVersion } from './patch-deprecation.js';
 import {
   applyClodexPatches,
   formatPatchSiteLine,
   PatchApplyError,
-  projectNativeEffort,
   PATCH_TRANSFORMS_VERSION,
   type PatchSiteResult,
   type PatchScriptModelConfig,
@@ -154,130 +148,7 @@ function writePatchManifest(manifest: PatchManifest, path = getPatchManifestPath
   writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
 }
 
-// ── Desired patch config (pure given inputs) ────────────────────────────────
-
-export interface DesiredPatchConfig {
-  config: PatchScriptModelConfig;
-  /** Full metadata per patched id, for surfaces that need more than the patch bakes in. */
-  metaById: Record<string, PatchModelMeta>;
-  /** Model ids whose context window is unknown (defaulting to Claude Code's 200k). */
-  unknownWindows: string[];
-  /** Saved aliases excluded from the patch while remaining in configuration. */
-  rejectedAliases: StoredModelAlias[];
-  rejectedAliasRejections: ModelAliasRejection[];
-}
-
-/**
- * Resolved per-model metadata. The patch bakes in a subset; the rest describes how
- * the window was arrived at, which `models --json` reports and diagnostics rely on.
- */
-export interface PatchModelMeta {
-  providerId?: string;
-  modelId?: string;
-  /** Effective window, after the model's headroom percentage. */
-  contextWindow?: number;
-  /** Window before headroom was applied. */
-  rawContextWindow?: number;
-  /** Highest raw window the model accepts. */
-  maxContextWindow?: number;
-  effectiveContextPercent?: number;
-  /** Which stop produced these numbers. */
-  contextStop?: ContextStop;
-  /** Largest output the model accepts, independent of the input window. */
-  maxOutputTokens?: number;
-  /** Input size above which the provider bills the whole request at a higher rate. */
-  pricingBoundary?: number;
-  /** Canonical label, e.g. `GPT-5.6 Sol (OpenAI (ChatGPT))`. */
-  displayName?: string;
-  /** The model half of `displayName`, e.g. `GPT-5.6 Sol`. */
-  modelName?: string;
-  /** The provider half of `displayName`, e.g. `OpenAI (ChatGPT)`. */
-  providerName?: string;
-  effort?: {
-    levels: string[];
-    defaultLevel: string;
-  };
-}
-
-/**
- * Build the patch model config from favorites + aliases.
- * Keys are the bare `clodex:<provider>:<model>` ids (no [1m] suffix — the
- * context patch and the suffix are mutually exclusive). Each saved alias of a
- * model becomes one of its identities inside the patched binary: the first
- * saved is the entry's `alias`, any others are `moreAliases`.
- */
-export function buildPatchModelConfig(
-  favorites: Array<{ providerId: string; modelId: string }>,
-  aliases: unknown,
-  modelMetaFor: (providerId: string, modelId: string) => PatchModelMeta | undefined,
-): DesiredPatchConfig {
-  const config: PatchScriptModelConfig = {};
-  const metaById: Record<string, PatchModelMeta> = {};
-  const unknownWindows: string[] = [];
-  const normalizedAliases = normalizeModelAliases(aliases);
-  const favoriteTargets = new Set(
-    favorites.map(favorite => `${favorite.providerId}:${favorite.modelId}`),
-  );
-  const targetRejections: ModelAliasRejection[] = normalizedAliases.accepted
-    .filter(({ alias }) => (
-      !favoriteTargets.has(`${alias.providerId}:${alias.modelId}`)
-    ))
-    .flatMap(({ sources }) => sources.map(source => ({
-      alias: source,
-      reason: 'target-not-favorite',
-    })));
-  // Several saved aliases can name one model (a follow-latest name and a pin that
-  // currently agree). Each must be patched: a Map keyed by target kept only the last,
-  // so the others got no context window and Claude Code fell back to its 200K default.
-  const aliasesByFavorite = new Map<string, string[]>();
-  for (const alias of normalizedAliases.aliases) {
-    const key = `${alias.providerId}:${alias.modelId}`;
-    if (!favoriteTargets.has(key)) continue;
-    const names = aliasesByFavorite.get(key) ?? [];
-    names.push(alias.name);
-    aliasesByFavorite.set(key, names);
-  }
-
-  for (const favorite of favorites) {
-    const id = stripOneMContextSuffix(httpProxyModelId(favorite.providerId, favorite.modelId));
-    if (config[id]) continue;
-    const meta = modelMetaFor(favorite.providerId, favorite.modelId);
-    const context = meta?.contextWindow;
-    const [alias, ...moreAliases] = aliasesByFavorite.get(`${favorite.providerId}:${favorite.modelId}`) ?? [];
-    const entry: PatchScriptModelConfig[string] = {};
-    if (alias) entry.alias = alias;
-    if (moreAliases.length > 0) entry.moreAliases = moreAliases;
-    // An absent window and an explicit 200_000 must keep producing the SAME entry: both
-    // omit `context`, so `computePatchConfigHash` cannot tell them apart. That equality is
-    // what lets a model stop persisting the invented default without marking every patched
-    // install stale. Distinguishing them here forces a re-patch for every user.
-    if (context === undefined || context <= 0) unknownWindows.push(id);
-    else if (context !== 200_000) entry.context = context;
-    const display = meta?.displayName?.trim();
-    if (display) entry.display = display;
-    const name = meta?.modelName?.trim();
-    if (name) entry.name = name;
-    const providerName = meta?.providerName?.trim();
-    if (providerName) entry.provider = providerName;
-    const effort = projectNativeEffort(meta?.effort);
-    if (effort) entry.effort = effort;
-    config[id] = entry;
-    if (meta) metaById[id] = meta;
-  }
-  return {
-    config,
-    metaById,
-    unknownWindows,
-    rejectedAliases: [
-      ...normalizedAliases.rejected,
-      ...targetRejections.map(rejection => rejection.alias),
-    ],
-    rejectedAliasRejections: [
-      ...normalizedAliases.rejections,
-      ...targetRejections,
-    ],
-  };
-}
+// ── Desired patch config ────────────────────────────────────────────────────
 
 export function reportRejectedModelAliases(
   rejections: ModelAliasRejection[],
@@ -394,93 +265,6 @@ function describeClaudeRuntime(file: ClaudeRuntimeFile): string {
     + `${windows} context window${windows === 1 ? '' : 's'}`;
 }
 
-/** Read favorites + aliases + registry model metadata from disk (no network, no credentials). */
-export interface DesiredPatchConfigOptions {
-  /**
-   * Honour a launch-scoped `--context` as well as the saved stop. Off for the patch
-   * config, which describes a binary that outlives the process; on for read-only
-   * surfaces that report what this run is actually using.
-   */
-  sessionStops?: boolean;
-  /** Leave out favorites whose provider is in the registry but disabled. */
-  enabledProvidersOnly?: boolean;
-  /** An already loaded registry, used in place of a lenient read of providers.json. */
-  registry?: ProviderRegistry;
-}
-
-export function buildDesiredPatchConfig(
-  options: DesiredPatchConfigOptions = {},
-): DesiredPatchConfig {
-  const prefs = loadPreferences();
-  const favorites = prefs.favoriteModels ?? [];
-  const aliases = prefs.modelAliases;
-  const registry = options.registry ?? loadRegistry();
-
-  const providerById = new Map(registry.providers.map(provider => [provider.id, provider]));
-  const projectedModelsByProvider = new Map<string, ReturnType<typeof projectProviderCachedModels>>();
-  const meta = new Map<string, PatchModelMeta>();
-  for (const provider of registry.providers) {
-    const projectedModels = projectProviderCachedModels(provider);
-    projectedModelsByProvider.set(provider.id, projectedModels);
-    for (const model of projectedModels) {
-      const npm = model.npm ?? provider.api.npm ?? '';
-      const upstreamModelId = model.upstreamModelId ?? model.id;
-      const modelsDev = findModelsDevModel(provider.id, model.id);
-      const effort = getPatchReasoningCapabilities(npm, upstreamModelId, {
-        providerId: provider.id,
-        apiBaseUrl: model.apiUrl ?? provider.api.url,
-        supportedParameters: model.supportedParameters,
-        reasoning: model.reasoning ?? modelsDev?.reasoning,
-        interleavedReasoningField:
-          model.interleavedReasoningField ?? modelsDev?.interleaved?.field,
-        compatibility: model.compatibility,
-        upstreamModelId,
-      });
-      // A patched binary outlives the process that wrote it, so the patch config
-      // reads saved stops only: folding a launch-scoped `--context` in would bake a
-      // one-off choice and report every later launch as stale.
-      const limits = contextLimitsFrom(model, lookupKnownContextWindow(model.id));
-      const stop = resolveContextStop(
-        limits,
-        options.sessionStops
-          ? selectContextStop(provider.id, model.id, prefs.modelContextModes)
-          : readContextStop(prefs.modelContextModes, provider.id, model.id) ?? 'standard',
-      );
-      meta.set(`${provider.id}:${model.id}`, {
-        providerId: provider.id,
-        modelId: model.id,
-        contextWindow: stop.effective > 0 ? stop.effective : undefined,
-        rawContextWindow: stop.raw > 0 ? stop.raw : undefined,
-        maxContextWindow: limits.maxContextWindow,
-        effectiveContextPercent: limits.effectiveContextPercent,
-        contextStop: stop.stop,
-        maxOutputTokens: model.maxOutputTokens,
-        pricingBoundary: limits.pricingBoundary,
-        // Same label `clodex server` prints at startup and `models --list` shows.
-        displayName: httpProxyDisplayName(model, provider.name),
-        modelName: formatModelLabel(model),
-        providerName: provider.name,
-        effort: effort.mode === 'controllable'
-          ? { levels: effort.levels, defaultLevel: effort.defaultLevel }
-          : undefined,
-      });
-    }
-  }
-
-  const projectedFavorites = favorites.filter(favorite => {
-    const provider = providerById.get(favorite.providerId);
-    if (options.enabledProvidersOnly && provider && !provider.enabled) return false;
-    if (!provider || !isRetainedOpenCodeGoProvider(provider)) return true;
-    return projectedModelsByProvider.get(provider.id)?.some(model => model.id === favorite.modelId) ?? false;
-  });
-
-  return buildPatchModelConfig(
-    projectedFavorites,
-    aliases,
-    (providerId, modelId) => meta.get(`${providerId}:${modelId}`),
-  );
-}
-
 // ── Staleness (pure) ────────────────────────────────────────────────────────
 
 export type PatchState = 'unpatched' | 'current' | 'stale-config' | 'stale-binary';
@@ -586,6 +370,8 @@ export type ClaudePatchTarget =
       binaryPath: string;
       nativePackageState: ClaudeNativePackageState;
       installScriptPath: string | null;
+      /** The npm package's version, as its `package.json` gives it; null when unreadable. */
+      packageVersion: string | null;
     }
   | {
       ok: false;
@@ -661,15 +447,34 @@ export function takeIgnoredLaunchOverride(): { used: string; ignored: string } |
   return ignored;
 }
 
-export function resolveClaudeBinaryForPatch(): ClaudePatchTarget {
-  const envOverride = process.env['TWEAKCC_CC_INSTALLATION_PATH']?.trim() || null;
+/** Where the patch target is looked for, in order; `null` when nothing is there to look at. */
+function patchTargetSource(envOverride: string | null): string | null {
   const nativeSymlink = join(homedir(), '.local', 'bin', 'claude');
+  return envOverride
+    || (existsSync(nativeSymlink) ? nativeSymlink : null)
+    || findClaudeBinary();
+}
+
+/** The program a path names: its real path, followed through an npm launcher. `null` if unreadable. */
+function programBehind(path: string): string | null {
+  try {
+    const followed = resolveThroughNpmShims(realpathSync(path));
+    return followed.ok ? followed.path : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `known` is a binary whose version the caller has already read (a launch reads the one it
+ * starts): when it is the patch target, that version is used rather than asking the binary again.
+ */
+export function resolveClaudeBinaryForPatch(known?: { path: string; version: string }): ClaudePatchTarget {
+  const envOverride = process.env['TWEAKCC_CC_INSTALLATION_PATH']?.trim() || null;
   if (envOverride && !existsSync(envOverride)) {
     return { ok: false, reason: 'patch-target-missing', declaredPath: envOverride };
   }
-  const source = envOverride
-    || (existsSync(nativeSymlink) ? nativeSymlink : null)
-    || findClaudeBinary();
+  const source = patchTargetSource(envOverride);
   if (!source) return { ok: false, reason: 'binary-not-found' };
   let resolved: string;
   try {
@@ -724,7 +529,9 @@ export function resolveClaudeBinaryForPatch(): ClaudePatchTarget {
       ...placeholder,
     };
   }
-  const version = getClaudeVersionForBinary(resolved);
+  const version = known !== undefined && programBehind(known.path) === resolved
+    ? known.version
+    : getClaudeVersionForBinary(resolved);
   if (!version) return { ok: false, reason: 'version-unknown', binaryPath: resolved };
   return { ok: true, binaryPath: resolved, version };
 }
@@ -761,16 +568,17 @@ export function describePatchTargetFailure(
         : 'clodex could not determine whether the platform-native package is installed. If it is, '
           + `run ${installer}; otherwise reinstall Claude Code without \`--ignore-scripts\` / `
           + '`--omit=optional`.';
+    // From the mod's floor there is nothing to re-patch for; an unreadable version counts as there.
     const retry = command === 'restore'
-      ? 'Then run `clodex patch --restore` again.'
+      ? ' Then run `clodex patch --restore` again.'
       : command === 'launch'
-        ? 'Then run the command again.'
-        : 'Then run `clodex patch` again.';
+        ? ' Then run the command again.'
+        : reachesClaudeModFloor(target.packageVersion) ? '' : ' Then run `clodex patch` again.';
     const restore = command === 'restore'
       ? ` If you need to restore by hand, pristine backups are in ${backupDir()}.`
       : '';
     return `${target.binaryPath} is Claude Code's npm placeholder, not its native binary, so the `
-      + `npm install is incomplete. ${remedy} ${retry}${restore} If this is a custom wrapper `
+      + `npm install is incomplete. ${remedy}${retry}${restore} If this is a custom wrapper `
       + 'rather than the npm placeholder, set TWEAKCC_CC_INSTALLATION_PATH to the native Claude '
       + 'Code binary.';
   }
@@ -834,45 +642,10 @@ function verifyPristineSource(
     message: `Refusing to use ${plan.backupPath} as the pristine source for claude ${version}: it reports `
       + `${backupVersion ? `version ${backupVersion}` : 'no version at all'}. `
       + 'That backup predates content-addressed backup names and does not hold this version\'s bytes. '
-      + 'Remove it (or reinstall Claude Code), then run `clodex patch`.',
+      + (reachesClaudeModFloor(version)
+        ? 'Remove it, and reinstall Claude Code to get a pristine binary.'
+        : 'Remove it (or reinstall Claude Code), then run `clodex patch`.'),
   };
-}
-
-/**
- * Publish a file into the backup directory atomically: write a temp file beside
- * the destination, then rename it into place.
- *
- * A plain `copyFileSync` of a ~250 MB binary that is interrupted (Ctrl-C, crash,
- * ENOSPC) leaves a TRUNCATED file under a name asserting its content hash. That
- * is the one corruption content-addressing cannot notice without re-hashing, and
- * it made `clodex patch` fail permanently with a misleading extraction error.
- * `rename` within one directory is atomic, so a backup file is either absent or
- * complete — never half-written.
- */
-/**
- * Copy `from` over `to` by writing a temp file beside it and renaming, so `to` is
- * replaced as a whole new inode rather than rewritten underneath anything holding
- * it. Used for backup files, and for the live binary on `--restore`.
- *
- * `mode` is applied to the temp file before the rename. `copyFileSync` takes the
- * SOURCE's mode, not the destination's, so a rename without this would publish a
- * binary carrying whatever permissions the backup file happened to have.
- */
-export function publishFileByRename(from: string, to: string, mode?: number): void {
-  const temp = `${to}.tmp-${process.pid}-${Date.now().toString(36)}`;
-  try {
-    copyFileSync(from, temp);
-    if (mode !== undefined) chmodSync(temp, mode);
-    renameSync(temp, to);
-  } catch (err) {
-    try {
-      rmSync(temp, { force: true });
-    } catch {
-      // best effort — the temp name is unique and does not match the scanner's
-      // `claude-*.orig` pattern, so a leftover is never mistaken for a backup.
-    }
-    throw err;
-  }
 }
 
 /**
@@ -886,7 +659,8 @@ function describePoisonedPristineSource(backupPath: string, version: string): st
     + 'so they are not pristine and patching them would stack a patch on a patch. '
     + `That backup was recorded as pristine for claude ${version} by an older clodex, which `
     + 'snapshotted whatever binary was live when no backup existed. '
-    + `Delete ${backupPath}, reinstall Claude Code, then run \`clodex patch\`.`;
+    + `Delete ${backupPath}${reachesClaudeModFloor(version) ? ' and' : ','} reinstall Claude Code`
+    + `${afterReinstall(version, ', then run `clodex patch`')}.`;
 }
 
 function requiredEffortPatchFailures(results: PatchSiteResult[]): PatchSiteResult[] {
@@ -1044,7 +818,7 @@ export async function applyPatch(
         p.log.warn(
           `${binaryPath} carries no clodex patch marker but does look like a patch from a clodex `
           + 'older than the effort patch sites. Treating it as pristine; if `/model` shows stale '
-          + 'entries afterwards, reinstall Claude Code and run `clodex patch` again.',
+          + `entries afterwards, reinstall Claude Code${afterReinstall(version, ' and run `clodex patch` again')}.`,
         );
       }
       plan = planInspectedPristineSource(facts, { patched: isPatchedClaudeSource(loaded.source) });
@@ -1506,9 +1280,13 @@ function runRestoreCommand(target: ClaudePatchTarget): number {
   return 0;
 }
 
-/** One loud warning per editor whose Claude Code extension differs from what was just patched. */
+/**
+ * One loud warning per editor whose Claude Code extension differs from what was just patched,
+ * except an extension the mod covers (2.1.324+ with the mod switch on).
+ */
 function warnOnEditorExtensionDrift(binaryPath: string, version: string): void {
-  for (const warning of claudeExtensionDriftWarnings({ binaryPath, version })) p.log.warn(warning);
+  const warnings = claudeExtensionDriftWarnings({ binaryPath, version });
+  for (const warning of warnings) p.log.warn(warning);
 }
 
 export async function runPatchCommand(opts: {
@@ -1530,11 +1308,24 @@ export async function runPatchCommand(opts: {
   // own rules: it must still work on a binary that no longer runs.
   if (opts.restore) return runRestoreCommand(target);
 
+  // Issue #356: an AOT-compiled build has nothing to patch. Before any write — preference, lock,
+  // backup or manifest — and never in front of `--restore`. Read from the file's bytes, so a build
+  // whose `--version` failed (not executable here, say) still gets the answer rather than an error.
+  if (!target.ok && target.reason === 'version-unknown'
+    && isAotCompiledClaudeBinary(target.binaryPath)) {
+    reportAotPatchTarget({ version: null, binaryPath: target.binaryPath });
+    return 0;
+  }
   if (!target.ok) {
     p.log.error(describePatchTargetFailure(target));
     return 1;
   }
   const { binaryPath, version } = target;
+
+  if (isAotCompiledClaudeBinary(binaryPath)) {
+    reportAotPatchTarget({ version, binaryPath });
+    return 0;
+  }
 
   if (opts.localPatches !== undefined) {
     savePreferences({ localPatchesEnabled: opts.localPatches });
@@ -1561,7 +1352,8 @@ export async function runPatchCommand(opts: {
     p.log.warn(
       `No context window metadata for ${id} — Claude Code will assume the 200k default. `
       + 'Refresh the provider\'s models, then set a window with '
-      + '`clodex models --context <model=stop> --save`, then start a new Claude Code session.',
+      + '`clodex models --context <model=stop> --save`'
+      + (reachesClaudeModFloor(version) ? '.' : ', then start a new Claude Code session.'),
     );
   }
 
@@ -1589,6 +1381,7 @@ export async function runPatchCommand(opts: {
     // The reporter's case in #257: the extension updated, the CLI did not, and this is the run
     // that would otherwise say all is well.
     warnOnEditorExtensionDrift(binaryPath, version);
+    warnPatchDeprecatedForVersion(version);
     return 0;
   }
 
@@ -1641,6 +1434,7 @@ export async function runPatchCommand(opts: {
       for (const line of outcome.detailLines ?? []) p.log.info(pc.dim(line));
     }
     warnOnEditorExtensionDrift(binaryPath, version);
+    warnPatchDeprecatedForVersion(version);
     return 0;
   } finally {
     release();
@@ -1650,27 +1444,189 @@ export async function runPatchCommand(opts: {
 // ── Launch-time check ───────────────────────────────────────────────────────
 
 /**
- * Cheap patch-state probe for `clodex claude`:
- *  - TTY: offer to patch (y/N); declining continues the launch.
- *  - non-TTY (or agent stdout mode): one-line notice, never prompt, never block.
- *  - concurrent launches: the lock loser prints a notice and continues.
+ * Said once at launch when the binary carries a clodex patch for an older configuration. Only a
+ * binary at the mod's floor is ever planned as patched, and there the mod replaces the patch, so
+ * the remedy is restoring the binary, never refreshing the patch.
  */
-export async function runLaunchPatchCheck(opts: { agentStdout?: boolean; dryRun?: boolean } = {}): Promise<void> {
+export function stalePatchWithModNotice(launchedPath: string | undefined, platform: NodeJS.Platform = process.platform): string {
+  return 'this Claude Code binary carries an out-of-date clodex patch, and clodex does not load its '
+    + `Claude Code mod into a patched binary. Run ${restoreCommandFor(launchedPath, platform)} to return `
+    + 'Claude Code to stock so the mod can load.';
+}
+
+/** A shell's single-quoted literal: POSIX sh, or PowerShell (which also closes on curly quotes). */
+function singleQuoted(value: string, platform: NodeJS.Platform): string {
+  return platform === 'win32'
+    ? `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`
+    : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The `clodex patch --restore` that restores `launchedPath`, the binary a launch starts. A bare
+ * `--restore` targets what `clodex patch` resolves (TWEAKCC_CC_INSTALLATION_PATH, then
+ * `~/.local/bin/claude`, then the PATH lookup), which need not be the launched binary
+ * (CLODEX_CLAUDE_PATH chooses that), so the command names it whenever the two differ. On Windows the
+ * command is PowerShell's, and removes the variable again however the restore ends.
+ */
+export function restoreCommandFor(launchedPath: string | undefined, platform: NodeJS.Platform = process.platform): string {
+  const launched = launchedPath === undefined ? null : programBehind(launchedPath);
+  const envOverride = process.env['TWEAKCC_CC_INSTALLATION_PATH']?.trim() || null;
+  const bareSource = envOverride && !existsSync(envOverride) ? null : patchTargetSource(envOverride);
+  const bare = bareSource === null ? null : programBehind(bareSource);
+  if (launched === null || launched === bare) return '`clodex patch --restore`';
+  // The patch target's resolver trims the variable, so a path with whitespace at either end cannot
+  // pass through it: name the file instead of printing a command that restores another one.
+  if (launched !== launched.trim()) {
+    return `\`clodex patch --restore\` for the Claude Code at ${JSON.stringify(launched)} (its path `
+      + 'begins or ends with whitespace, which TWEAKCC_CC_INSTALLATION_PATH cannot carry, so point that '
+      + 'variable at a symlink to it)';
+  }
+  const quoted = singleQuoted(launched, platform);
+  return platform === 'win32'
+    // `finally` clears the variable even when the restore stops on a terminating error or Ctrl+C;
+    // try/finally reads the same in Windows PowerShell 5.1 and pwsh.
+    ? `\`try { $env:TWEAKCC_CC_INSTALLATION_PATH = ${quoted}; clodex patch --restore } `
+      + 'finally { Remove-Item Env:TWEAKCC_CC_INSTALLATION_PATH }` in PowerShell'
+    : `\`TWEAKCC_CC_INSTALLATION_PATH=${quoted} clodex patch --restore\``;
+}
+
+/** Whether a binary is an AOT-compiled Claude Code build, which has nothing to patch. */
+export function isAotCompiledClaudeBinary(path: string): boolean {
   try {
-    // A launch is the last chance to catch state saved by an older clodex, or by hand.
-    if (!opts.dryRun) {
+    return classifyBunJavaScript(readBunJavaScriptModuleLengths(path), 0).aotCompiled;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the binary a launch is about to start carries clodex's patch, and for which
+ * configuration. It must be the file the manifest records, by real path after following npm
+ * launchers, at the recorded version and size, holding the recorded bytes: a copy elsewhere or a
+ * same-size replacement is not patched. The hash is read only when everything cheaper matches.
+ */
+export function launchBinaryPatchState(
+  claudePath: string,
+  version: string | null,
+): 'current' | 'stale-config' | 'not-patched' {
+  try {
+    const manifest = readPatchManifest();
+    if (!manifest || version === null) return 'not-patched';
+    const followed = resolveThroughNpmShims(realpathSync(claudePath));
+    if (!followed.ok) return 'not-patched';
+    const binaryPath = followed.path;
+    const localPatches = inspectLocalPatchSource(loadPreferences().localPatchesEnabled === true);
+    const configHash = computeBinaryPatchConfigHash(
+      localPatches.enabled ? localPatches.configIdentity : undefined,
+    );
+    const state = evaluatePatchState(manifest, {
+      binaryPath,
+      claudeVersion: version,
+      configHash,
+      binarySize: statSync(binaryPath).size,
+    });
+    if (state !== 'current' && state !== 'stale-config') return 'not-patched';
+    // Patched means the recorded bytes: a manifest with no digest cannot say so, however much else
+    // matches, and an unpatched file must never lose the mod on a guess.
+    if (!manifest.patchedSha256 || sha256File(binaryPath) !== manifest.patchedSha256) return 'not-patched';
+    return state;
+  } catch {
+    return 'not-patched';
+  }
+}
+
+/**
+ * Cheap patch-state probe for `clodex claude`:
+ *  - the clodex mod is in place and loaded for this launch (`modLoaded`): nothing to say, never a
+ *    prompt.
+ *  - the mod is left out because the binary is patched: silent when the patch is current, one
+ *    notice when it was made for an older configuration, whose restore command targets the
+ *    launched binary (`claudePath`).
+ *  - the mod is switched off and the launched binary is at the floor or of unknown version (as the
+ *    plan read it; never probed again here): one line says how to switch it back on, whatever the
+ *    favorites, and nothing more. The patch target never decides this: it may not be the binary
+ *    the launch starts.
+ *  - the mod was planned but could not be set up (`inject` not loaded, or `no-mod`): the launch
+ *    has already warned (`prepareClaudeModLaunch`), and its binary is at the floor or of unknown
+ *    version. An unknown version is read as at the floor, as the plan reads it, because patch advice
+ *    there is wrong for every release the mod covers: nothing more is said, never a prompt.
+ *  - a patch target at the mod's floor or newer is never offered the patch, and nothing is said:
+ *    only a launch below the floor gets that far, and the mod would not load into it anyway.
+ *  - with stdout reserved for an agent, nothing past the lines above is said, so nothing is read.
+ *  - otherwise (below the mod's floor), on a build that can be patched:
+ *    - TTY: offer to patch (y/N); declining continues the launch.
+ *    - non-TTY: one-line notice, never prompt, never block.
+ *    - concurrent launches: the lock loser prints a notice and continues.
+ */
+export async function runLaunchPatchCheck(
+  opts: {
+    agentStdout?: boolean;
+    dryRun?: boolean;
+    mod?: ClaudeModPlan;
+    modLoaded?: boolean;
+    /** The arguments Claude Code is started with. */
+    args?: readonly string[];
+    /** The binary the launch starts, whose version `mod` carries when it read one. */
+    claudePath?: string;
+    /**
+     * The real path of the file `mod`'s version was read from (`planClaudeModLaunch`). The version
+     * is paired with this file, never with `claudePath` resolved again: a symlink an update
+     * repointed since would pair the old version with the new file.
+     */
+    versionFile?: string | null;
+  } = {},
+): Promise<void> {
+  // A launch that only asks for the version or the help answers and exits: nothing to offer, and
+  // the check's own synchronous `--version` of the binary is not worth running.
+  if (isQueryOnlyLaunch(opts.args ?? [])) return;
+  // A launch is the last chance to catch state saved by an older clodex, or by hand. It runs
+  // before every early return below: a launch that carries the mod reads the same models.
+  if (!opts.dryRun) {
+    try {
+      refreshClaudeRuntimeFile();
+    } catch (err) {
+      console.error(pc.dim(
+        `clodex: could not update ${getClaudeRuntimePath()} (${err instanceof Error ? err.message : String(err)})`,
+      ));
+    }
+  }
+  if (opts.modLoaded === true) return;
+  if (opts.mod?.kind === 'skip' && opts.mod.reason === 'patched') {
+    if (opts.mod.patchState === 'stale-config' && !opts.agentStdout) {
+      console.error(pc.dim(`clodex: ${stalePatchWithModNotice(opts.claudePath)}`));
+    }
+    return;
+  }
+  if (opts.mod?.kind === 'inject' || (opts.mod?.kind === 'skip' && opts.mod.reason === 'no-mod')) return;
+  if (opts.mod?.kind === 'skip' && opts.mod.reason === 'switch-off' && reachesClaudeModFloor(opts.mod.version)) {
+    if (!opts.agentStdout) {
       try {
-        refreshClaudeRuntimeFile();
-      } catch (err) {
-        console.error(pc.dim(
-          `clodex: could not update ${getClaudeRuntimePath()} (${err instanceof Error ? err.message : String(err)})`,
-        ));
+        const modSwitch = readClaudeModSwitch(process.env, loadPreferences().claudeMod);
+        if (modSwitch.kind === 'off') {
+          console.error(pc.dim(`clodex: ${claudeModSwitchedOffAdvice(modSwitch, getConfigPath())}`));
+        }
+      } catch {
+        // Advice must never break a launch.
       }
     }
+    return;
+  }
+  // Nothing below speaks or prompts with stdout reserved for an agent, so nothing below is run.
+  if (opts.agentStdout) return;
+  try {
     const desired = buildDesiredPatchConfig();
     if (Object.keys(desired.config).length === 0) return; // nothing to patch
 
-    const target = resolveClaudeBinaryForPatch();
+    // The launch has read its own binary's version; when the file it read it from is the patch
+    // target too, it is not asked again.
+    const launchedVersion = opts.mod?.kind === 'skip' && (opts.mod.reason === 'switch-off' || opts.mod.reason === 'below-floor')
+      ? opts.mod.version
+      : null;
+    const target = resolveClaudeBinaryForPatch(
+      opts.versionFile && launchedVersion !== null
+        ? { path: opts.versionFile, version: launchedVersion }
+        : undefined,
+    );
     if (!target.ok) {
       // A patch check must never break a launch. "Not found" is silent (the user
       // may not use the patcher at all); every other resolution failure is worth
@@ -1696,6 +1652,13 @@ export async function runLaunchPatchCheck(opts: { agentStdout?: boolean; dryRun?
       binarySize: statSync(resolved.binaryPath).size,
     });
     if (state === 'current') return;
+    // From the floor the mod replaces the patch, and from 2.1.339 there is nothing to patch at all,
+    // so a patch target there is never offered the patch. Only a launch below the floor gets here
+    // (every launch at or above it, or of unknown version, returned above), and the mod would not
+    // load into that launch even switched on, so there is nothing to say about the switch either.
+    if (reachesClaudeModFloor(resolved.version)) return;
+    // An AOT-compiled build has no JavaScript to patch: offering to patch it can only fail.
+    if (isAotCompiledClaudeBinary(resolved.binaryPath)) return;
 
     const interactive = !opts.dryRun && !opts.agentStdout
       && process.stdin.isTTY === true && process.stdout.isTTY === true;

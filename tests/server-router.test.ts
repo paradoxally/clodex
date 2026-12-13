@@ -1634,7 +1634,7 @@ describe('server router', () => {
 
         expect(response.status, path).toBe(400);
         expect(await response.json()).toMatchObject({
-          error: { message: 'Unknown model: orbit' },
+          error: { message: `clodex does not serve 'orbit': no model or alias by that name is configured (the alias may have been removed). Run \`clodex models --list\`.` },
         });
       }
 
@@ -1655,7 +1655,9 @@ describe('server router', () => {
       });
 
       expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { message: 'Unknown model: nova' } });
+      expect(await response.json()).toMatchObject({
+        error: { message: `clodex does not serve 'nova': no model or alias by that name is configured (the alias may have been removed). Run \`clodex models --list\`.` },
+      });
     });
 
     it('does not advertise alias names in the discovery model list', async () => {
@@ -1805,7 +1807,9 @@ describe('anthropic count_tokens', () => {
     });
 
     expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ error: { message: 'Unknown model: nope' } });
+    expect(await response.json()).toMatchObject({
+      error: { message: `clodex does not serve 'nope': no model or alias by that name is configured (the alias may have been removed). Run \`clodex models --list\`.` },
+    });
   });
 
   it('rejects an unsupported model format on the count_tokens route', async () => {
