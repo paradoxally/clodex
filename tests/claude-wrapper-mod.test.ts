@@ -206,7 +206,7 @@ async function launch(
 
 async function startServer(
   mode: 'proxy' | 'endpoint',
-  bridge: { baseWindow: number; legacy?: boolean; pid?: number; port?: number } | null,
+  bridge: { baseWindow: number; legacy?: boolean; pid?: number; port?: number; routes?: Record<string, unknown> } | null,
 ): Promise<number> {
   const server = createServer(socket => socket.end());
   await new Promise<void>(done => server.listen({ port: 0, host: '127.0.0.1' }, () => done()));
@@ -232,7 +232,7 @@ async function startServer(
       // A bridge an older clodex build wrote has no `lookup`; the mod refuses to route by it.
       ...(bridge.legacy === true ? {} : { lookup: mode === 'proxy' ? 'route-id' : 'exact' }),
       baseWindow: bridge.baseWindow,
-      routes: {},
+      routes: bridge.routes ?? {},
     }));
   }
   return port;

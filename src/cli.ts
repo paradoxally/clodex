@@ -73,6 +73,7 @@ import {
   prepareClaudeTraceLog,
   printTraceLog,
   writeProxyLifecycleLog,
+  writeSecureLogLine,
 } from './trace-log.js';
 import { providersForTarget } from './target-compatibility.js';
 import { refreshModelsDevCacheAsync } from './registry/models-dev.js';
@@ -93,7 +94,7 @@ import {
 import { runPatchCommand, runLaunchPatchCheck, refreshClaudeRuntimeFile } from './patcher.js';
 import { onClodexStateSaved } from './state-saved.js';
 import { getClaudeRuntimePath } from './claude-runtime.js';
-import { bridgeFilePath } from './claude-mod-bridge.js';
+import { bridgeFilePath, readLiveBridge } from './claude-mod-bridge.js';
 import { wantsClaudeSettings } from './claude-mod-inject.js';
 import { getClaudeSettingsPath } from './paths.js';
 import {
@@ -522,8 +523,9 @@ ${pc.bold('Model switching:')}
 
 ${pc.bold('Proxy mode:')}
   clodex claude --proxy leaves ANTHROPIC_BASE_URL unset and launches
-  Claude Code with its normal Anthropic login. Favorite clodex models are
-  available by typing /model clodex:<provider-id>:<model-id>.
+  Claude Code with its normal Anthropic login. Saved aliases and favorite
+  clodex models are listed in /model, and typing
+  /model clodex:<provider-id>:<model-id> switches to a favorite.
   Save short names with clodex models --alias, and run --list to print them.
   On Claude Code 2.1.324 and later, clodex loads its Claude Code mod so agents
   can use those names too. On older versions, run clodex patch to make them
@@ -673,8 +675,8 @@ ${pc.bold('Behavior:')}
 
 ${pc.bold('How it works:')}
   claude and server use the global favorites list.
-  Favorites appear in the /model switch menu (endpoint mode) and are routable
-  by name in proxy mode. On Claude Code 2.1.324 and later, clodex's Claude
+  Favorites appear in the /model switch menu (endpoint mode) and the /model
+  picker (proxy mode), and are routable by name in proxy mode. On Claude Code 2.1.324 and later, clodex's Claude
   Code mod lets agents use them with no change to the binary. Below 2.1.324,
   the deprecated clodex patch bakes favorites + aliases into the Claude Code
   binary so they pass model validation and report real context.
@@ -1451,8 +1453,9 @@ async function runClaudeHttpProxyCommand(
 
   try {
     const bridgePath = bridgeFilePath('proxy', handle.port);
+    const bridge = readLiveBridge(bridgePath, childEnv);
     const exitCode = await launchClaude(
-      claudeModLaunchEnv(childEnv, mod, { path: bridgePath, seed: proxyLaunchSeed(bridgePath, childEnv, claudeArgs) }, true),
+      claudeModLaunchEnv(childEnv, mod, { path: bridgePath, seed: proxyLaunchSeed(bridge, claudeArgs) }, true),
       undefined,
       [...traceArgs, ...claudeArgs],
       launchOptions(mod, settingsFile),
@@ -1508,7 +1511,7 @@ export async function runClaudeCommand(parsed: ParsedArgs): Promise<number> {
   // patch, so the launch-time patch check never offers the patch from the mod's floor: it is put in
   // place first, and a mod that could not be written has its own warning. A dry run writes nothing,
   // so its preview follows the plan.
-  const { plan: modPlan, versionFile } = await planClaudeModLaunch(claudePath, { dryRun, args: claudeArgs });
+  const { plan: modPlan, version: claudeVersion, versionFile } = await planClaudeModLaunch(claudePath, { dryRun, args: claudeArgs });
   const mod = dryRun ? null : prepareClaudeModLaunch(modPlan, reportLaunchProblem(agentStdout));
   await runLaunchPatchCheck({
     agentStdout,

@@ -178,7 +178,7 @@ These bite from outside the subsystem that owns them, so they live here rather t
   `.claude/docs/patcher.md`.
 - **Do not restructure `src/oauth/responses-websocket.ts` or `src/sdk-adapter.ts`.** The
   continuation and translation logic took extensive real-world testing. Surgical changes only.
-- **`~/.claude/settings.json` is never touched by clodex, and launch config never writes under
+- **`~/.claude/settings.json` is never written by clodex, and launch config never writes under
   `~/.claude`.** (`clodex patch` is the exception that is not launch config: it can replace a
   Claude Code install that lives there, such as `~/.claude/local`.) Launch config reaches the child
   process only: environment variables, `--model`, and, on Claude

@@ -312,6 +312,21 @@ describe('launchClaude on Windows', () => {
     expect(spawned.calls).toEqual([{ file: launcher, args: ['-p', 'hi'], shell: true }]);
   });
 
+  // The /model picker rows a proxy-mode launch passes as one inline `--settings` JSON value.
+  const PICKER = '{"modelPicker":{"options":[{"model":"sol","label":"GPT-6.2 Sol (OpenAI (ChatGPT))","description":"via clodex · 500K context"}]}}';
+
+  it('never asks for the picker settings for a spawn through cmd.exe', async () => {
+    const launcher = unfollowableCmd();
+    process.env.CLODEX_CLAUDE_PATH = launcher;
+    let asked = false;
+    await asWindows(() => launchClaude({}, undefined, ['-p', 'hi'], {
+      modFolder: join(root, 'clodex home', 'mod'),
+      settings: () => { asked = true; return PICKER; },
+    }));
+    expect(spawned.calls).toEqual([{ file: launcher, args: ['-p', 'hi'], shell: true }]);
+    expect(asked).toBe(false);
+  });
+
   /** Start a launch, deliver two Ctrl+Cs through the listener it installed, and let it exit. */
   async function interruptTwiceDuringLaunch(): Promise<{ kills: unknown[]; stillListening: boolean }> {
     process.env.CLODEX_CLAUDE_PATH = join(npmPrefix('npm prefix', NATIVE_LAUNCHERS), 'claude.cmd');

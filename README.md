@@ -147,7 +147,7 @@ flowchart LR
 > Using Claude Code's agents view or background agents? Ask your Claude Code agent to read [docs/background-agents.md](docs/background-agents.md) and set it up for you — one global `clodex server --proxy` plus the `clodex-claude` wrapper bin bridges every claude process automatically.
 
 > [!TIP]
-> Using the Claude Code VS Code extension? Point it at `clodex-claude`; follow the [VS Code setup](docs/background-agents.md#vs-code-model-picker). On Claude Code 2.1.324 or later, `clodex-claude` loads clodex's Claude Code mod into the extension's own Claude Code, so agents can use clodex models and `/model <alias>` works, but the model picker shows no clodex rows. If you have a verified clodex-patched install of the same build, it launches that instead, with clodex rows in the picker, when the extension's Claude Code is below 2.1.324, the mod is switched off or cannot be set up for that launch (for example without a running `clodex server --proxy`, or with Claude Code's PowerShell tool on), or you are on Windows. On Windows, `clodex install-vscode-launcher` first builds the `.exe` the extension needs to launch Claude Code through `clodex-claude`; see [docs/windows-setup.md](docs/windows-setup.md).
+> Using the Claude Code VS Code extension? Point it at `clodex-claude`; follow the [VS Code setup](docs/background-agents.md#vs-code-model-picker). On Claude Code 2.1.324 or later, `clodex-claude` loads clodex's Claude Code mod into the extension's own Claude Code, so agents can use clodex models and `/model <alias>` works. It also passes clodex's `/model` rows, but whether the extension's own model picker lists them is untested. If you have a verified clodex-patched install of the same build, it launches that instead, with clodex rows in the picker, when the extension's Claude Code is below 2.1.324, the mod is switched off or cannot be set up for that launch (for example without a running `clodex server --proxy`, or with Claude Code's PowerShell tool on), or you are on Windows. On Windows, `clodex install-vscode-launcher` first builds the `.exe` the extension needs to launch Claude Code through `clodex-claude`; see [docs/windows-setup.md](docs/windows-setup.md).
 
 ## CLI reference
 
@@ -295,7 +295,7 @@ Clodex hashes the captured module bytes into patch freshness, so editing the fil
 
 ### `clodex models` / `clodex favorites`
 
-Manage favorite models (max 20) and short aliases. Favorites feed the endpoint-mode `/model` switch menu, proxy-mode routing, and the patcher. Saved to `~/.clodex/config.json`.
+Manage favorite models (max 20) and short aliases. Favorites feed the endpoint-mode `/model` switch menu, the proxy-mode `/model` picker and routing, and the patcher. Saved to `~/.clodex/config.json`.
 
 | Flag | Effect |
 | --- | --- |

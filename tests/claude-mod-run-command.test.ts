@@ -3,7 +3,7 @@
 // bridge file and the window seed. The gateways and Claude Code are stand-ins; the decision, the
 // materialised folder and the environment are real.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -390,6 +390,8 @@ describe('a nested endpoint launch', () => {
             expect(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'))).toMatchObject({ favoriteModels: [{}] });
           }
           const { env } = launched();
+          // Endpoint launches get their rows from model discovery, never from --settings.
+          expect(launched().options ?? {}).not.toHaveProperty('settings');
           expect(env['ANTHROPIC_BASE_URL']).toBe(`http://127.0.0.1:${ENDPOINT_PORT}`);
           expect(env['CLAUDE_CODE_MAX_CONTEXT_TOKENS']).toBe('262144');
           expect(env).not.toHaveProperty('CLODEX_MOD_LOADED');
