@@ -76,8 +76,7 @@ import {
   type AnthropicRequest,
 } from '../sdk-adapter.js';
 import { claudeCodeCompactionKind, claudeCodeRequestClass } from '../claude-code-compact-prompt.js';
-import { loadContextGuardMode, refuseOverWindow } from '../context-guard-request.js';
-import type { ContextGuardMode } from '../context-guard.js';
+import { loadContextGuard, refuseOverWindow, type ContextGuard, type ContextGuardVerdict } from '../context-guard-request.js';
 import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-websocket.js';
 import { isOpenCodeGoModel, openCodeGoSessionHeaders } from '../data/opencode-go-models.js';
 import { getOpenCodeGoLimitHeaders, refreshOpenCodeGoUsage } from '../opencode-go-usage.js';
@@ -241,10 +240,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
     if (!isOpenCodeGoModel(model)) continue;
     void refreshOpenCodeGoUsage(model.apiKey ?? options.apiKey, message => plog(message));
   }
-  const contextGuardMode = loadContextGuardMode(message => plog(message));
+  const contextGuard = loadContextGuard(message => plog(message));
 
   const server = createServer((req, res) => {
-    void routeRequest(req, res, options, languageModelCache, plog, contextGuardMode);
+    void routeRequest(req, res, options, languageModelCache, plog, contextGuard);
   });
 
   const address = await listenTcpServer(server, options.port, options.host);
@@ -267,7 +266,7 @@ async function routeRequest(
   options: ServerOptions,
   modelCache: LanguageModelCache,
   plog: PLog,
-  contextGuardMode: ContextGuardMode,
+  contextGuard: ContextGuard,
 ): Promise<void> {
   try {
     const pathname = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`).pathname;
@@ -309,7 +308,7 @@ async function routeRequest(
     }
 
     if (req.method === 'POST' && pathname === '/anthropic/v1/messages') {
-      await handleAnthropicMessages(req, res, options, modelCache, plog, contextGuardMode);
+      await handleAnthropicMessages(req, res, options, modelCache, plog, contextGuard);
       return;
     }
 
@@ -343,7 +342,7 @@ async function handleAnthropicMessages(
   options: ServerOptions,
   modelCache: LanguageModelCache,
   plog: PLog,
-  contextGuardMode: ContextGuardMode,
+  contextGuard: ContextGuard,
 ): Promise<void> {
   const clientAbort = watchClientDisconnect(res);
   const body = await readJson(req);
@@ -531,20 +530,29 @@ async function handleAnthropicMessages(
     }
     // The context-window guard, on by default. Checked first, so with it off nothing else here
     // runs; in `enforce` it decides before any credential or provider work.
-    if (
-      contextGuardMode === 'enforce'
-      && refuseOverWindow({
+    const guardVerdict: ContextGuardVerdict = contextGuard.mode === 'enforce'
+      ? refuseOverWindow({
         req,
         res,
         body,
         window: () => resolveContextWindow(upstreamModelId(model), model.contextWindow),
         requestId,
         route: model.id,
+        anchors: contextGuard.anchors,
         log: message => plog(message),
       })
-    ) {
-      return;
-    }
+      : { refused: false };
+    if (guardVerdict.refused) return;
+    const recordPromptTokens = guardVerdict.recordPromptTokens;
+    const onPromptTokens = (total: number) => {
+      reportPricingBoundaryCrossing({
+        modelKey: model.id,
+        modelLabel: model.name || model.id,
+        pricingBoundary: model.pricingBoundary,
+        inputTokens: total,
+      });
+      recordPromptTokens?.(total);
+    };
     let apiKey: string;
     try {
       apiKey = await resolveModelApiKey(model, options.apiKey);
@@ -631,12 +639,7 @@ async function handleAnthropicMessages(
             () => streamAnthropicResponse(languageModel, params, responseModelId, writeStreamChunk, undefined, {
               abortSignal: clientAbort.signal,
               initialInputTokens: estimateAnthropicInputTokens(body),
-              onPromptTokens: total => reportPricingBoundaryCrossing({
-                modelKey: model.id,
-                modelLabel: model.name || model.id,
-                pricingBoundary: model.pricingBoundary,
-                inputTokens: total,
-              }),
+              onPromptTokens,
             }),
           );
           if (!res.headersSent) writeStreamChunk('');
@@ -650,12 +653,7 @@ async function handleAnthropicMessages(
             () => generateAnthropicResponse(languageModel, params, responseModelId, {
               forceStream: openAiOAuth,
               abortSignal: clientAbort.signal,
-              onPromptTokens: total => reportPricingBoundaryCrossing({
-                modelKey: model.id,
-                modelLabel: model.name || model.id,
-                pricingBoundary: model.pricingBoundary,
-                inputTokens: total,
-              }),
+              onPromptTokens,
             }),
           );
           for (const [name, value] of Object.entries(goResponseHeaders ?? {})) {
