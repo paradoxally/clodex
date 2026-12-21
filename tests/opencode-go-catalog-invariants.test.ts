@@ -82,9 +82,9 @@ describe('opencode-go catalog invariants', () => {
 
   const mappedIds = [
     'deepseek-v4-flash', 'deepseek-v4.1-flash', 'deepseek-v4-pro', 'glm-5.2', 'glm-5.3', 'glm-5.3-flash', 'gpt-5.6-luna', 'gpt-6-luna',
-    'hy3', 'kimi-k2.6', 'kimi-k2.7-code', 'kimi-k3', 'mimo-v2.5', 'mimo-v2.5-pro',
-    'minimax-m2.7', 'minimax-m3', 'muse-spark-1.2-contributor', 'muse-spark-1.3-contributor', 'qwen3.6-plus', 'qwen3.7-max', 'qwen3.7-plus',
-    'qwen3.8-max',
+    'hy3', 'kimi-k2.6', 'kimi-k2.7-code', 'kimi-k3', 'kimi-k3.1-pro', 'mimo-v2.5', 'mimo-v2.5-pro',
+    'minimax-m2.7', 'minimax-m3', 'minimax-m4', 'muse-spark-1.2-contributor', 'muse-spark-1.3-contributor', 'qwen3.6-plus', 'qwen3.7-max', 'qwen3.7-plus',
+    'qwen3.8-max', 'qwen4-max',
   ];
   const hostileNames = ['constructor', 'toString', '__proto__', 'hasOwnProperty'];
   const effortValues = {
@@ -99,6 +99,8 @@ describe('opencode-go catalog invariants', () => {
     'gpt-6-luna': ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
     hy3: ['none', 'low', 'high'],
     'kimi-k3': ['max'],
+    'kimi-k3.1-pro': ['low', 'high', 'max'],
+    'minimax-m4': ['low', 'medium', 'high', 'xhigh', 'max'],
   };
   // The two ids whose models.dev entry states an input limit below its total.
   const limits: Record<string, { context: number; input?: number }> = {
