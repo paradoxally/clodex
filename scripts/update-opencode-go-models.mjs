@@ -64,10 +64,13 @@ const TRANSPORTS = Object.assign(Object.create(null), {
   'kimi-k2.6': 'openai-completions',
   'kimi-k2.7-code': 'openai-completions',
   'kimi-k3': 'openai-completions',
+  'kimi-k3.1-pro': 'openai-completions',
   'mimo-v2.5': 'openai-completions',
   'mimo-v2.5-pro': 'openai-completions',
   'minimax-m2.7': 'openai-completions',
   'minimax-m3': 'anthropic-messages',
+  // Go also serves M4 on /v1/messages, but clodex cannot send graded effort there.
+  'minimax-m4': 'openai-completions',
   // Measured 2026-09-13: both Muse Spark contributor models answer 200 on
   // /v1/responses and 500 on /v1/chat/completions and /v1/messages; OpenCode's
   // Go docs list them on /v1/responses with @ai-sdk/openai.
@@ -77,6 +80,7 @@ const TRANSPORTS = Object.assign(Object.create(null), {
   'qwen3.7-max': 'anthropic-messages',
   'qwen3.7-plus': 'anthropic-messages',
   'qwen3.8-max': 'anthropic-messages',
+  'qwen4-max': 'anthropic-messages',
 });
 
 // Ids whose window is models.dev's `limit.input` rather than `limit.context`
@@ -235,6 +239,12 @@ const PATCHES = Object.assign(Object.create(null), {
     supportsDeveloperRole: false,
     maxTokensField: 'max_tokens',
   },
+  'kimi-k3.1-pro': {
+    reasoningEffortMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
+    supportsStore: false,
+    supportsDeveloperRole: false,
+    maxTokensField: 'max_tokens',
+  },
   'mimo-v2.5': {
     // Xiaomi's OpenAI-compatible reference documents no reasoning_effort; the
     // request shape carries a `thinking` object ("type": "disabled") like the
@@ -266,6 +276,12 @@ const PATCHES = Object.assign(Object.create(null), {
     // no effort ladder to advertise. (Anthropic-format, so the generator also
     // stamps supportsCountTokens: false below.)
     supportsReasoningEffort: false,
+  },
+  'minimax-m4': {
+    reasoningEffortMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    supportsStore: false,
+    supportsDeveloperRole: false,
+    maxTokensField: 'max_tokens',
   },
   'qwen3.6-plus': {
     // Qwen has no reasoning_effort: models.dev publishes a toggle plus a token

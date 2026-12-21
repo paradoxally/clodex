@@ -49,12 +49,12 @@ describe('OpenCode Go catalog', () => {
 
     expect(OPENCODE_GO_SOURCE).toBe('https://models.dev/api.json');
     expect(new Date(OPENCODE_GO_SOURCE_FETCHED_AT).toISOString()).toBe(OPENCODE_GO_SOURCE_FETCHED_AT);
-    expect(models).toHaveLength(22);
+    expect(models).toHaveLength(25);
     expect(new Set(ids).size).toBe(models.length);
     expect(ids).not.toContain('grok-4.5');
     expect(new Set(models.map(model => model.modelFormat))).toEqual(new Set(['anthropic', 'openai']));
-    expect(models.filter(model => model.modelFormat === 'anthropic')).toHaveLength(4);
-    expect(models.filter(model => model.modelFormat === 'openai')).toHaveLength(18);
+    expect(models.filter(model => model.modelFormat === 'anthropic')).toHaveLength(5);
+    expect(models.filter(model => model.modelFormat === 'openai')).toHaveLength(20);
     expect(models.filter(model => model.npm === '@ai-sdk/openai').map(model => model.id).sort())
       .toEqual(['gpt-5.6-luna', 'gpt-6-luna', 'muse-spark-1.2-contributor', 'muse-spark-1.3-contributor']);
     // clodex sends graded effort only for recognised OpenAI/Codex families, so
@@ -85,6 +85,26 @@ describe('OpenCode Go catalog', () => {
         compatibility: {
           reasoningEffortMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
         },
+      });
+    }
+    expect(byId.get('qwen4-max')).toMatchObject({
+      modelFormat: 'anthropic',
+      npm: '@ai-sdk/anthropic',
+      apiUrl: OPENCODE_GO_ANTHROPIC_BASE_URL,
+      contextWindow: 1_000_000,
+      modalities: ['text', 'image'],
+    });
+    for (const [id, contextWindow, reasoningEffortMap] of [
+      ['kimi-k3.1-pro', 1_048_576, { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' }],
+      ['minimax-m4', 1_000_000, { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' }],
+    ] as const) {
+      expect(byId.get(id), id).toMatchObject({
+        modelFormat: 'openai',
+        npm: '@ai-sdk/openai-compatible',
+        apiUrl: OPENCODE_GO_COMPLETIONS_BASE_URL,
+        contextWindow,
+        modalities: ['text', 'image'],
+        compatibility: { reasoningEffortMap },
       });
     }
     expect(byId.get('deepseek-v4-pro')).toMatchObject({

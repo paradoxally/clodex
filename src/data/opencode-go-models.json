@@ -391,6 +391,41 @@
     "family": "kimi"
   },
   {
+    "id": "kimi-k3.1-pro",
+    "name": "Kimi K3.1 Pro",
+    "contextWindow": 1048576,
+    "cost": {
+      "input": 2,
+      "output": 10,
+      "cache_read": 0.2,
+      "cache_write": 2
+    },
+    "modelFormat": "openai",
+    "npm": "@ai-sdk/openai-compatible",
+    "apiUrl": "https://opencode.ai/zen/go/v1",
+    "reasoning": true,
+    "modalities": [
+      "text",
+      "image"
+    ],
+    "compatibility": {
+      "reasoningEffortMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": null,
+        "high": "high",
+        "xhigh": null,
+        "max": "max"
+      },
+      "supportsStore": false,
+      "supportsDeveloperRole": false,
+      "maxTokensField": "max_tokens"
+    },
+    "upstreamModelId": "kimi-k3.1-pro",
+    "family": "kimi"
+  },
+  {
     "id": "mimo-v2.5",
     "name": "MiMo V2.5",
     "contextWindow": 1000000,
@@ -489,6 +524,40 @@
       "supportsReasoningEffort": false
     },
     "upstreamModelId": "minimax-m3",
+    "family": "minimax"
+  },
+  {
+    "id": "minimax-m4",
+    "name": "MiniMax M4",
+    "contextWindow": 1000000,
+    "cost": {
+      "input": 0.8,
+      "output": 3.1,
+      "cache_read": 0.05
+    },
+    "modelFormat": "openai",
+    "npm": "@ai-sdk/openai-compatible",
+    "apiUrl": "https://opencode.ai/zen/go/v1",
+    "reasoning": true,
+    "modalities": [
+      "text",
+      "image"
+    ],
+    "compatibility": {
+      "reasoningEffortMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      },
+      "supportsStore": false,
+      "supportsDeveloperRole": false,
+      "maxTokensField": "max_tokens"
+    },
+    "upstreamModelId": "minimax-m4",
     "family": "minimax"
   },
   {
@@ -646,5 +715,30 @@
     },
     "upstreamModelId": "qwen3.8-max",
     "family": "qwen3.8"
+  },
+  {
+    "id": "qwen4-max",
+    "name": "Qwen4 Max",
+    "contextWindow": 1000000,
+    "cost": {
+      "input": 1.5,
+      "output": 4.5,
+      "cache_read": 0.075,
+      "cache_write": 1.875
+    },
+    "modelFormat": "anthropic",
+    "npm": "@ai-sdk/anthropic",
+    "apiUrl": "https://opencode.ai/zen/go",
+    "reasoning": true,
+    "modalities": [
+      "text",
+      "image"
+    ],
+    "compatibility": {
+      "supportsCountTokens": false,
+      "supportsReasoningEffort": false
+    },
+    "upstreamModelId": "qwen4-max",
+    "family": "qwen4"
   }
 ]
