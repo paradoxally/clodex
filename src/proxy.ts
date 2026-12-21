@@ -90,6 +90,7 @@ import { listenTcpServer } from './listener-ready.js';
 import type { ModelRuntimeCompatibility } from './model-runtime-compatibility.js';
 import type { ChatGptBackend } from './registry/provider-kind.js';
 import { chatGptSiwcClientRefusal } from './chatgpt-terms.js';
+import { requiredServerTool, serverToolRefusal } from './server-tool-refusal.js';
 import { oauthRefreshFailureMessage } from './oauth/refresh-http.js';
 import { chatGptPlanTerminalCode, withChatGptPlanErrorHint } from './chatgpt-plan-errors.js';
 
@@ -599,6 +600,16 @@ export async function startProxyCatalog(
         })
         : { refused: false };
       if (guardVerdict.refused) return;
+      const serverTool = messagesEndpoint === 'messages'
+        && route.modelFormat !== 'anthropic'
+        && isSdkMigratedNpm(route.npm)
+        ? requiredServerTool(anthropicBody)
+        : undefined;
+      if (serverTool) {
+        plog(() => `server tool refused: model=${originalModel} tool=${serverTool.name}`);
+        anthropicError(res, 400, serverToolRefusal(responseModelId, serverTool), relayRequestId);
+        return;
+      }
       const recordPromptTokens = guardVerdict.recordPromptTokens;
       const onPromptTokens = (total: number) => {
         reportPricingBoundaryCrossing({
